@@ -8,7 +8,7 @@
 
 set -e
 
-if [ $# -lt 2 ]; then
+print_usage() {
     echo "Usage: swarm-exec <service_pattern> [--] <command...>"
     echo ""
     echo "Examples:"
@@ -16,6 +16,15 @@ if [ $# -lt 2 ]; then
     echo "  swarm-exec iris-db -- psql -U iris"
     echo "  swarm-exec hermes python3 -c 'print(1)'"
     echo "  swarm-exec eir-api sh"
+}
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+    print_usage
+    exit 0
+fi
+
+if [ $# -lt 2 ]; then
+    print_usage
     exit 1
 fi
 

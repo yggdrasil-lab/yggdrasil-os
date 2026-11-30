@@ -292,5 +292,22 @@ class TestSwarmExecDelimiter(_SwarmExecTestBase):
         self.assertFalse(self.exec_args_log.exists())
 
 
+class TestSwarmExecHelp(_SwarmExecTestBase):
+    def _assert_help_flag_exits_zero(self, flag: str) -> None:
+        rc, stdout, stderr = self._run_piped([flag])
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(stderr, "")
+        self.assertIn("Usage: swarm-exec <service_pattern> [--] <command...>", stdout)
+        self.assertIn("Examples:", stdout)
+        self.assertFalse(self.exec_args_log.exists())
+
+    def test_short_help_prints_usage_and_exits_zero(self) -> None:
+        self._assert_help_flag_exits_zero("-h")
+
+    def test_long_help_prints_usage_and_exits_zero(self) -> None:
+        self._assert_help_flag_exits_zero("--help")
+
+
 if __name__ == "__main__":
     unittest.main()

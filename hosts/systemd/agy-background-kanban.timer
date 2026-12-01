@@ -1,0 +1,11 @@
+[Unit]
+Description=Periodic Antigravity Background Kanban Poll and Watchdog Timer
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+
+[Timer]
+OnBootSec=60s
+OnUnitActiveSec=60s
+Unit=agy-background-kanban.service
+
+[Install]
+WantedBy=timers.target

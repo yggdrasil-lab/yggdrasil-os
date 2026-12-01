@@ -1,0 +1,18 @@
+[Unit]
+Description=Persistent Antigravity Hub Daemon
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=raymund
+Group=raymund
+Environment=HOME=/home/raymund
+ExecStart=/home/raymund/.gemini/bin/agy --hub --hub-port=4410 --app_data_dir=antigravity --add-dir=/opt/atlas/vault --add-dir=/opt/odin/hermes
+StandardOutput=null
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch Antigravity Background Kanban Wake Triggers
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+
+[Path]
+PathChanged=/opt/odin/hermes/triggers/antigravity
+Unit=agy-background-kanban.service
+
+[Install]
+WantedBy=multi-user.target

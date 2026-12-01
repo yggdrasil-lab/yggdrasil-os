@@ -1,0 +1,12 @@
+[Unit]
+Description=Antigravity Background Kanban Dispatcher and Watchdog
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+After=agy-hub.service docker.service
+Wants=agy-hub.service docker.service
+
+[Service]
+Type=oneshot
+User=raymund
+Group=raymund
+Environment=HOME=/home/raymund
+ExecStart=/usr/local/bin/agy-background-kanban tick

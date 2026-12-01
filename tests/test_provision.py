@@ -191,6 +191,7 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertNotIn("/usr/local/bin/prune-network-endpoints", [a.dest for a in gaia_manifest.assets])
         self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "prune-network-endpoints.sh").exists())
         self.assertFalse((REPO_ROOT / "network" / "prune_network_endpoints.py").exists())
+        self.assertTrue((self.root_dir / "opt" / "odin" / "hermes" / "triggers" / "antigravity").is_dir())
         self.assertTrue((self.root_dir / "opt" / "kratos" / "data").is_dir())
         self.assertTrue((self.root_dir / "opt" / "eir" / "data").is_dir())
         self.assertTrue((self.root_dir / "opt" / "iris" / "data").is_dir())
@@ -225,13 +226,23 @@ class TestHostProvisioning(unittest.TestCase):
             self.assertTrue(installed.is_file(), f"Missing {script_name}")
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
 
-        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne"):
+        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "agy-background-kanban"):
             central = ctx.effective_central_bin_dir / cli_name
             link = ctx.effective_user_local_bin / cli_name
             self.assertTrue(central.is_file())
             self.assertEqual(stat.S_IMODE(central.stat().st_mode), 0o755)
             self.assertTrue(link.is_symlink())
             self.assertEqual(Path(os.readlink(link)), central)
+
+        for unit_name in (
+            "agy-hub.service",
+            "agy-background-kanban.service",
+            "agy-background-kanban.path",
+            "agy-background-kanban.timer",
+        ):
+            unit_path = self.root_dir / "etc" / "systemd" / "system" / unit_name
+            self.assertTrue(unit_path.is_file(), f"Missing {unit_name}")
+            self.assertEqual(stat.S_IMODE(unit_path.stat().st_mode), 0o644)
 
         for link_name, rel_target in EXPECTED_TURNKEY_SYMLINKS.items():
             link = ctx.effective_user_local_bin / link_name
@@ -258,6 +269,9 @@ class TestHostProvisioning(unittest.TestCase):
 
         systemctl_calls = [cmd for cmd, _, _ in runner.calls if cmd[0] == "systemctl"]
         self.assertIn(("systemctl", "enable", "--now", "update-github-runner.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "agy-hub.service"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "agy-background-kanban.path"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "agy-background-kanban.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "gaia-cleanup.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "gaia-container-prune.timer"), systemctl_calls)
 

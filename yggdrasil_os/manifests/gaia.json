@@ -12,6 +12,7 @@
     "/opt/olympus/adguard/conf",
     "/opt/olympus/adguard/work",
     "/opt/odin/hermes/home",
+    "/opt/odin/hermes/triggers/antigravity",
     "/opt/odin/mnemosyne",
     "/mnt/storage/backups/odin/hermes",
     "/opt/apollo-core/jellystat",
@@ -88,12 +89,17 @@
     {"src": "hosts/sysctl/99-tailscale.conf", "dest": "/etc/sysctl.d/99-tailscale.conf", "mode": "0644"},
     {"src": "hosts/docker/daemon.json", "dest": "/etc/docker/daemon.json", "mode": "0644"},
     {"src": "hosts/scripts/tailscale-udp-gro.sh", "dest": "/usr/local/bin/tailscale-udp-gro.sh", "mode": "0755"},
-    {"src": "hosts/systemd/tailscale-udp-gro.service", "dest": "/etc/systemd/system/tailscale-udp-gro.service", "mode": "0644"}
+    {"src": "hosts/systemd/tailscale-udp-gro.service", "dest": "/etc/systemd/system/tailscale-udp-gro.service", "mode": "0644"},
+    {"src": "hosts/systemd/agy-hub.service", "dest": "/etc/systemd/system/agy-hub.service", "mode": "0644"},
+    {"src": "hosts/systemd/agy-background-kanban.service", "dest": "/etc/systemd/system/agy-background-kanban.service", "mode": "0644"},
+    {"src": "hosts/systemd/agy-background-kanban.path", "dest": "/etc/systemd/system/agy-background-kanban.path", "mode": "0644"},
+    {"src": "hosts/systemd/agy-background-kanban.timer", "dest": "/etc/systemd/system/agy-background-kanban.timer", "mode": "0644"}
   ],
   "central_clis": [
     {"src": "hosts/scripts/charon-restore.sh", "bin_name": "charon-restore"},
     {"src": "hosts/scripts/swarm-exec.sh", "bin_name": "swarm-exec"},
-    {"src": "hosts/scripts/mnemosyne.sh", "bin_name": "mnemosyne"}
+    {"src": "hosts/scripts/mnemosyne.sh", "bin_name": "mnemosyne"},
+    {"src": "hosts/scripts/agy-background-kanban.sh", "bin_name": "agy-background-kanban"}
   ],
   "turnkey_symlinks": [
     {"target": "{vault_path}/Forge/odin/hermes-agent/scripts/morning_copilot_aggregator.py", "link_name": "morning-copilot"},
@@ -131,7 +137,10 @@
     "enable_now": [
       "update-github-runner.timer",
       "tailscale-udp-gro.service",
-      "tailscaled.service"
+      "tailscaled.service",
+      "agy-hub.service",
+      "agy-background-kanban.path",
+      "agy-background-kanban.timer"
     ]
   },
   "install_cleanup_timer": true,

@@ -274,16 +274,16 @@ def _parse_inline_list(raw: str) -> list[str]:
 
 
 def _unquote_scalar(raw: str) -> str:
-    if len(raw) >= 2 and raw[0] == raw[-1] and raw[0] in ('"', "'"):
-        if raw[0] == '"':
-            try:
-                loaded = json.loads(raw)
-                if isinstance(loaded, str):
-                    return loaded
-            except json.JSONDecodeError:
-                pass
-        return raw[1:-1]
-    return raw
+    if len(raw) < 2 or raw[0] != raw[-1] or raw[0] not in ('"', "'"):
+        return raw
+    if raw[0] == '"':
+        try:
+            loaded = json.loads(raw)
+        except json.JSONDecodeError:
+            return raw[1:-1]
+        if isinstance(loaded, str):
+            return loaded
+    return raw[1:-1]
 
 
 def _rewrite_frontmatter_lines(

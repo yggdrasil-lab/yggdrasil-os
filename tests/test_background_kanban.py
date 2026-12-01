@@ -468,6 +468,15 @@ class TestBackgroundKanbanDispatcher(unittest.TestCase):
         self.assertFalse(parsed["hub_available"])
         self.assertEqual(parsed["queued"], [])
 
+    def test_agy_hub_systemd_unit_sets_hub_env_and_always_restart(self) -> None:
+        unit_path = REPO_ROOT / "hosts" / "systemd" / "agy-hub.service"
+        unit_text = unit_path.read_text(encoding="utf-8")
+        self.assertIn("Environment=AGY_ENABLE_HUB=1", unit_text)
+        self.assertIn('Environment="SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22"', unit_text)
+        self.assertIn("StandardOutput=null", unit_text)
+        self.assertIn("User=raymund", unit_text)
+        self.assertIn("Restart=always", unit_text)
+
 
 if __name__ == "__main__":
     unittest.main()

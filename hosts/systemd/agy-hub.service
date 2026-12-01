@@ -9,9 +9,11 @@ Type=simple
 User=raymund
 Group=raymund
 Environment=HOME=/home/raymund
+Environment=AGY_ENABLE_HUB=1
+Environment="SSH_CONNECTION=127.0.0.1 1 127.0.0.1 22"
 ExecStart=/home/raymund/.gemini/bin/agy --hub --hub-port=4410 --app_data_dir=antigravity --add-dir=/opt/atlas/vault --add-dir=/opt/odin/hermes
 StandardOutput=null
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

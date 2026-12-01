@@ -15,6 +15,7 @@ from yggdrasil_os.convergence import (
 )
 from yggdrasil_os.deploy import deploy_stack, parse_deploy_args
 from yggdrasil_os.docker_port import ReportedCommandError, SubprocessDockerPort
+from yggdrasil_os.kanban.cli import run_kanban_cli
 from yggdrasil_os.ports import (
     CommandExecutionError,
     LocalOrRemoteAssetFetcher,
@@ -63,6 +64,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _dispatch_deploy_command(raw_argv[0], raw_argv[1:])
         if raw_argv and raw_argv[0] == "cleanup-storage":
             return _dispatch_cleanup_command(raw_argv[1:])
+        if raw_argv and raw_argv[0] == "background-kanban":
+            return run_kanban_cli(raw_argv[1:])
         return _dispatch_cli_command(raw_argv)
     except ReportedCommandError as exc:
         return exc.returncode or 1
@@ -134,6 +137,11 @@ def _add_recovery_subparsers(subparsers: argparse._SubParsersAction[argparse.Arg
         "cleanup-storage",
         add_help=False,
         help="Prune stale Docker containers, volumes, images, and journal logs.",
+    )
+    subparsers.add_parser(
+        "background-kanban",
+        add_help=False,
+        help="Run or inspect the Gaia Antigravity background Kanban dispatcher.",
     )
 
 

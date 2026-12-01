@@ -274,6 +274,23 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertFalse((self.root_dir / "usr" / "local" / "bin" / "agy").exists())
         self.assertFalse(any(cmd[0] == "sudo" for cmd, _, _ in runner.calls))
 
+    def test_gaia_provisions_docker_daemon_dns_asset(self) -> None:
+        ctx = self._gaia_ctx(sudo_user="root")
+        runner = FakeCommandRunner()
+        docker_dir = self.root_dir / "etc" / "docker"
+        self.assertFalse(docker_dir.exists())
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            provision_host("gaia", ctx, runner, self.fetcher)
+
+        daemon_json = docker_dir / "daemon.json"
+        self.assertTrue(daemon_json.is_file())
+        self.assertEqual(stat.S_IMODE(daemon_json.stat().st_mode), 0o644)
+        self.assertEqual(
+            json.loads(daemon_json.read_text(encoding="utf-8")),
+            {"dns": ["192.168.86.1", "1.1.1.1"]},
+        )
+
     def test_muspelheim_provisioning_enforces_all_invariants(self) -> None:
         ctx = ProvisionContext(
             repo_root=REPO_ROOT,

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import fcntl
+import io
 import json
 import shutil
 import stat
@@ -11,9 +12,11 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Sequence
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -29,6 +32,7 @@ from yggdrasil_os.kanban import (  # noqa: E402
     run_tick,
     update_ticket_frontmatter,
 )
+from yggdrasil_os.kanban.ports import _DISCORD_INLINE_SCRIPT  # noqa: E402
 
 
 class FakeClock:
@@ -476,6 +480,122 @@ class TestBackgroundKanbanDispatcher(unittest.TestCase):
         self.assertIn("StandardOutput=null", unit_text)
         self.assertIn("User=raymund", unit_text)
         self.assertIn("Restart=always", unit_text)
+
+    def test_create_conversation_sends_prompt_as_repeated_list(self) -> None:
+        recorded: list[tuple[HubEndpoint, str, dict[str, object]]] = []
+
+        def fake_rpc(
+            endpoint: HubEndpoint,
+            method: str,
+            payload: dict[str, object],
+        ) -> dict[str, object]:
+            recorded.append((endpoint, method, payload))
+            return {
+                "conversation": {
+                    "id": "conv-abc",
+                    "state": {"runState": "RUN_STATE_RUNNING", "updateTime": "2026-12-02T02:00:00Z"},
+                }
+            }
+
+        adapter = LocalAgyHubAdapter(self.daemon_dir, self.projects_dir, rpc_fn=fake_rpc)
+        endpoint = HubEndpoint(pid=222, http_port=4410, csrf_token="tok")
+        snap = adapter.create_conversation(
+            endpoint,
+            project_id="proj-1",
+            title="Test Conv",
+            model="pro",
+            tags=["background-kanban"],
+            prompt_text="Execute ticket",
+        )
+        self.assertEqual(snap.conversation_id, "conv-abc")
+        self.assertEqual(len(recorded), 1)
+        self.assertEqual(recorded[0][1], "CreateConversation")
+        sent_payload = recorded[0][2]
+        self.assertIsInstance(sent_payload["prompt"], list)
+        self.assertEqual(sent_payload["prompt"], [{"text": "Execute ticket"}])
+
+    def test_discord_inline_script_forum_and_http_400_fallback(self) -> None:
+        self.assertIn("/threads", _DISCORD_INLINE_SCRIPT)
+        self.assertIn('"message": {"content": content}', _DISCORD_INLINE_SCRIPT)
+        self.assertIn("urllib.error.HTTPError", _DISCORD_INLINE_SCRIPT)
+
+        forum_calls = _run_discord_script({"action": "create_thread", "title": "T03", "body": "Started"})
+        self.assertEqual(forum_calls[0][0], "https://discord.com/api/v10/channels/info-1/threads")
+        self.assertEqual(forum_calls[0][1]["message"], {"content": "Started"})
+        self.assertEqual(forum_calls[0][2], "thread-forum-1")
+
+        fallback_calls = _run_discord_script(
+            {"action": "create_thread", "title": "T03", "body": "Started"},
+            fail_forum_400=True,
+        )
+        self.assertEqual(fallback_calls[0][0], "https://discord.com/api/v10/channels/info-1/threads")
+        self.assertEqual(fallback_calls[1][0], "https://discord.com/api/v10/channels/info-1/messages")
+        self.assertEqual(
+            fallback_calls[2][0],
+            "https://discord.com/api/v10/channels/info-1/messages/msg-1/threads",
+        )
+        self.assertEqual(fallback_calls[2][2], "thread-text-1")
+
+        update_calls = _run_discord_script(
+            {"action": "post_update", "thread_id": "", "body": "Blocked"},
+            fail_forum_400=True,
+        )
+        self.assertEqual(update_calls[0][0], "https://discord.com/api/v10/channels/info-1/threads")
+        self.assertEqual(update_calls[0][1]["name"], "Background Kanban Update")
+        self.assertEqual(update_calls[1][0], "https://discord.com/api/v10/channels/info-1/messages")
+
+
+def _run_discord_script(
+    payload: dict[str, object],
+    *,
+    fail_forum_400: bool = False,
+) -> list[tuple[str, dict[str, object], str]]:
+    calls: list[tuple[str, dict[str, object], str]] = []
+
+    class _FakeResp:
+        def __init__(self, body: dict[str, object]) -> None:
+            self._body = json.dumps(body).encode("utf-8")
+
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *_: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return self._body
+
+    def fake_urlopen(req: object, timeout: float = 10) -> _FakeResp:
+        url = getattr(req, "full_url")
+        body = json.loads(getattr(req, "data").decode("utf-8"))
+        if fail_forum_400 and url.endswith("/channels/info-1/threads"):
+            calls.append((url, body, ""))
+            raise urllib.error.HTTPError(url, 400, "Bad Request", None, None)
+        if url.endswith("/channels/info-1/threads"):
+            resp_body: dict[str, object] = {"id": "thread-forum-1"}
+        elif url.endswith("/channels/info-1/messages"):
+            resp_body = {"id": "msg-1"}
+        else:
+            resp_body = {"id": "thread-text-1"}
+        calls.append((url, body, str(resp_body["id"])))
+        return _FakeResp(resp_body)
+
+    stdout_buf = io.StringIO()
+    with (
+        mock.patch.dict(
+            "os.environ",
+            {"DISCORD_BOT_TOKEN": "bot-tok", "DISCORD_CHANNEL_INFO_ID": "info-1"},
+            clear=False,
+        ),
+        mock.patch("sys.stdin", io.StringIO(json.dumps(payload))),
+        mock.patch("sys.stdout", stdout_buf),
+        mock.patch("urllib.request.urlopen", side_effect=fake_urlopen),
+    ):
+        exec(compile(_DISCORD_INLINE_SCRIPT, "<discord_inline>", "exec"), {})
+    if calls and stdout_buf.getvalue().strip():
+        last_url, last_body, _ = calls[-1]
+        calls[-1] = (last_url, last_body, stdout_buf.getvalue().strip())
+    return calls
 
 
 if __name__ == "__main__":

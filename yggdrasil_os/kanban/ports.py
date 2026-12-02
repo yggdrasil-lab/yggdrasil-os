@@ -15,7 +15,7 @@ from zoneinfo import ZoneInfo
 from yggdrasil_os.kanban.models import ConversationSnapshot, HubEndpoint
 
 _DISCORD_INLINE_SCRIPT = """
-import json, os, sys, urllib.request
+import json, os, sys, urllib.error, urllib.request
 
 payload = json.load(sys.stdin)
 token = os.environ["DISCORD_BOT_TOKEN"]
@@ -37,23 +37,55 @@ def post_json(url, data):
         return json.loads(resp.read().decode("utf-8"))
 
 action = payload["action"]
+content = str(payload["body"])[:2000]
 if action == "create_thread":
-    msg = post_json(
-        f"https://discord.com/api/v10/channels/{info_id}/messages",
-        {"content": str(payload["body"])[:2000]},
-    )
-    msg_id = msg["id"]
-    thread = post_json(
-        f"https://discord.com/api/v10/channels/{info_id}/messages/{msg_id}/threads",
-        {"name": str(payload["title"])[:100], "auto_archive_duration": 1440},
-    )
+    title = str(payload["title"])[:100]
+    try:
+        thread = post_json(
+            f"https://discord.com/api/v10/channels/{info_id}/threads",
+            {
+                "name": title,
+                "auto_archive_duration": 1440,
+                "message": {"content": content},
+            },
+        )
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        msg = post_json(
+            f"https://discord.com/api/v10/channels/{info_id}/messages",
+            {"content": content},
+        )
+        msg_id = msg["id"]
+        thread = post_json(
+            f"https://discord.com/api/v10/channels/{info_id}/messages/{msg_id}/threads",
+            {"name": title, "auto_archive_duration": 1440},
+        )
     print(thread["id"])
 elif action == "post_update":
-    target = payload.get("thread_id") or info_id
-    post_json(
-        f"https://discord.com/api/v10/channels/{target}/messages",
-        {"content": str(payload["body"])[:2000]},
-    )
+    thread_id = str(payload.get("thread_id") or "").strip()
+    if thread_id:
+        post_json(
+            f"https://discord.com/api/v10/channels/{thread_id}/messages",
+            {"content": content},
+        )
+    else:
+        try:
+            post_json(
+                f"https://discord.com/api/v10/channels/{info_id}/threads",
+                {
+                    "name": "Background Kanban Update",
+                    "auto_archive_duration": 1440,
+                    "message": {"content": content},
+                },
+            )
+        except urllib.error.HTTPError as exc:
+            if exc.code != 400:
+                raise
+            post_json(
+                f"https://discord.com/api/v10/channels/{info_id}/messages",
+                {"content": content},
+            )
 else:
     raise SystemExit(f"Unsupported Discord action: {action}")
 """
@@ -219,7 +251,7 @@ class LocalAgyHubAdapter:
             "title": title,
             "tags": list(tags),
             "model": model,
-            "prompt": {"text": prompt_text},
+            "prompt": [{"text": prompt_text}],
         }
         response = self._call_rpc(endpoint, "CreateConversation", payload)
         return _parse_conversation_snapshot(response, require_id=True)

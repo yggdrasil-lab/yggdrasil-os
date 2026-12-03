@@ -1,0 +1,13 @@
+[Unit]
+Description=Mark Tailscale forwarded traffic in DOCKER-USER before Swarm DOCKER-INGRESS
+After=docker.service tailscaled.service
+Wants=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/tailscale-docker-mark.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target docker.service

@@ -107,7 +107,9 @@
     {"src": "hosts/systemd/update-github-runner.timer", "dest": "/etc/systemd/system/update-github-runner.timer", "mode": "0644"},
     {"src": "hosts/sysctl/99-tailscale.conf", "dest": "/etc/sysctl.d/99-tailscale.conf", "mode": "0644"},
     {"src": "hosts/scripts/tailscale-udp-gro.sh", "dest": "/usr/local/bin/tailscale-udp-gro.sh", "mode": "0755"},
-    {"src": "hosts/systemd/tailscale-udp-gro.service", "dest": "/etc/systemd/system/tailscale-udp-gro.service", "mode": "0644"}
+    {"src": "hosts/systemd/tailscale-udp-gro.service", "dest": "/etc/systemd/system/tailscale-udp-gro.service", "mode": "0644"},
+    {"src": "hosts/scripts/tailscale-docker-mark.sh", "dest": "/usr/local/bin/tailscale-docker-mark.sh", "mode": "0755"},
+    {"src": "hosts/systemd/tailscale-docker-mark.service", "dest": "/etc/systemd/system/tailscale-docker-mark.service", "mode": "0644"}
   ],
   "central_clis": [],
   "turnkey_symlinks": [],
@@ -122,7 +124,8 @@
     "enable_now": [
       "update-github-runner.timer",
       "tailscale-udp-gro.service",
-      "tailscaled.service"
+      "tailscaled.service",
+      "tailscale-docker-mark.service"
     ]
   },
   "install_cleanup_timer": false,

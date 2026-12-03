@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import shlex
 import shutil
 import stat
 import subprocess
@@ -29,8 +30,10 @@ from yggdrasil_os import (  # noqa: E402
 
 INSTALL_SCRIPT = REPO_ROOT / "hosts" / "install_tailscale.sh"
 UDP_GRO_SCRIPT = REPO_ROOT / "hosts" / "scripts" / "tailscale-udp-gro.sh"
+DOCKER_MARK_SCRIPT = REPO_ROOT / "hosts" / "scripts" / "tailscale-docker-mark.sh"
 SYSCTL_CONF = REPO_ROOT / "hosts" / "sysctl" / "99-tailscale.conf"
 UDP_GRO_SERVICE = REPO_ROOT / "hosts" / "systemd" / "tailscale-udp-gro.service"
+DOCKER_MARK_SERVICE = REPO_ROOT / "hosts" / "systemd" / "tailscale-docker-mark.service"
 
 
 class _RecordingRunner:
@@ -87,8 +90,6 @@ def _isolated_tool_path(bin_dir: Path) -> str:
 class TestTailscaleManifestAndProvision(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = Path(tempfile.mkdtemp(prefix="test-tailscale-prov-"))
-        self.root_dir = self.tmpdir / "root"
-        self.root_dir.mkdir()
         self.fetcher = LocalOrRemoteAssetFetcher(
             repo_root=REPO_ROOT,
             raw_base="https://example.invalid/yggdrasil-os",
@@ -102,6 +103,8 @@ class TestTailscaleManifestAndProvision(unittest.TestCase):
             ("hosts/sysctl/99-tailscale.conf", "/etc/sysctl.d/99-tailscale.conf", 0o644),
             ("hosts/scripts/tailscale-udp-gro.sh", "/usr/local/bin/tailscale-udp-gro.sh", 0o755),
             ("hosts/systemd/tailscale-udp-gro.service", "/etc/systemd/system/tailscale-udp-gro.service", 0o644),
+            ("hosts/scripts/tailscale-docker-mark.sh", "/usr/local/bin/tailscale-docker-mark.sh", 0o755),
+            ("hosts/systemd/tailscale-docker-mark.service", "/etc/systemd/system/tailscale-docker-mark.service", 0o644),
         }
         expected_pre = {
             "gaia": ("hosts/install_prerequisites.sh", "hosts/install_tailscale.sh"),
@@ -117,7 +120,9 @@ class TestTailscaleManifestAndProvision(unittest.TestCase):
             enable_now = list(manifest.systemd.enable_now)
             gro_idx = enable_now.index("tailscale-udp-gro.service")
             ts_idx = enable_now.index("tailscaled.service")
+            mark_idx = enable_now.index("tailscale-docker-mark.service")
             self.assertEqual(ts_idx, gro_idx + 1)
+            self.assertEqual(mark_idx, ts_idx + 1)
 
     def test_provision_host_installs_tailscale_files_and_enables_units(self) -> None:
         for host in ("gaia", "muspelheim"):
@@ -131,18 +136,27 @@ class TestTailscaleManifestAndProvision(unittest.TestCase):
             sysctl_dest = root / "etc" / "sysctl.d" / "99-tailscale.conf"
             gro_dest = root / "usr" / "local" / "bin" / "tailscale-udp-gro.sh"
             unit_dest = root / "etc" / "systemd" / "system" / "tailscale-udp-gro.service"
+            mark_script_dest = root / "usr" / "local" / "bin" / "tailscale-docker-mark.sh"
+            mark_unit_dest = root / "etc" / "systemd" / "system" / "tailscale-docker-mark.service"
             self.assertEqual(stat.S_IMODE(sysctl_dest.stat().st_mode), 0o644)
             self.assertEqual(stat.S_IMODE(gro_dest.stat().st_mode), 0o755)
             self.assertEqual(stat.S_IMODE(unit_dest.stat().st_mode), 0o644)
+            self.assertEqual(stat.S_IMODE(mark_script_dest.stat().st_mode), 0o755)
+            self.assertEqual(stat.S_IMODE(mark_unit_dest.stat().st_mode), 0o644)
             self.assertIn("net.ipv4.ip_forward = 1", sysctl_dest.read_text(encoding="utf-8"))
             self.assertIn("net.ipv6.conf.all.forwarding = 1", sysctl_dest.read_text(encoding="utf-8"))
             self.assertIn("Before=tailscaled.service", unit_dest.read_text(encoding="utf-8"))
+            mark_unit_text = mark_unit_dest.read_text(encoding="utf-8")
+            self.assertIn("After=docker.service tailscaled.service", mark_unit_text)
+            self.assertIn("PartOf=docker.service", mark_unit_text)
 
             self.assertIn(("bash", str(INSTALL_SCRIPT)), runner.calls)
             self.assertIn(("sysctl", "-p", "/etc/sysctl.d/99-tailscale.conf"), runner.calls)
             gro_call = ("systemctl", "enable", "--now", "tailscale-udp-gro.service")
             ts_call = ("systemctl", "enable", "--now", "tailscaled.service")
+            mark_call = ("systemctl", "enable", "--now", "tailscale-docker-mark.service")
             self.assertLess(runner.calls.index(gro_call), runner.calls.index(ts_call))
+            self.assertEqual(runner.calls.index(mark_call), runner.calls.index(ts_call) + 1)
 
 
 class TestTailscaleScripts(unittest.TestCase):
@@ -156,7 +170,7 @@ class TestTailscaleScripts(unittest.TestCase):
         shutil.rmtree(self.tmpdir, ignore_errors=True)
 
     def test_scripts_are_executable_and_pass_bash_syntax(self) -> None:
-        for script in (INSTALL_SCRIPT, UDP_GRO_SCRIPT):
+        for script in (INSTALL_SCRIPT, UDP_GRO_SCRIPT, DOCKER_MARK_SCRIPT):
             self.assertEqual(stat.S_IMODE(script.stat().st_mode), 0o755)
             res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True, check=False)
             self.assertEqual(res.returncode, 0, res.stderr)
@@ -230,7 +244,7 @@ class TestTailscaleScripts(unittest.TestCase):
         )
         _write_exec(
             gro_bin / "ethtool",
-            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > {str(ethtool_log)!r}\n",
+            f"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" > {shlex.quote(str(ethtool_log))}\n",
         )
         res = subprocess.run(
             ["bash", str(UDP_GRO_SCRIPT)],
@@ -274,12 +288,70 @@ class TestTailscaleScripts(unittest.TestCase):
         self.assertNotEqual(res_ethtool.returncode, 0)
         self.assertIn("ethtool command not found", res_ethtool.stderr)
 
+    def test_docker_mark_inserts_rule_when_missing_and_is_idempotent(self) -> None:
+        mark_bin = self.tmpdir / "mark_bin"
+        state_file = self.tmpdir / "iptables_state"
+        insert_log = self.tmpdir / "iptables_insert.log"
+        _write_exec(
+            mark_bin / "iptables",
+            "#!/usr/bin/env bash\n"
+            'if [ "${1:-}" = "-n" ] && [ "${2:-}" = "-L" ] && [ "${3:-}" = "DOCKER-USER" ]; then\n'
+            "  exit 0\n"
+            "fi\n"
+            'if [ "${1:-}" = "-C" ] && [ "${2:-}" = "DOCKER-USER" ]; then\n'
+            f'  if [ -f {shlex.quote(str(state_file))} ]; then exit 0; fi\n'
+            "  exit 1\n"
+            "fi\n"
+            'if [ "${1:-}" = "-I" ] && [ "${2:-}" = "DOCKER-USER" ]; then\n'
+            f'  printf \'%s\\n\' "$*" >> {shlex.quote(str(insert_log))}\n'
+            f'  : > {shlex.quote(str(state_file))}\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 2\n",
+        )
+        env = {"PATH": _isolated_tool_path(mark_bin)}
+        first = subprocess.run(["bash", str(DOCKER_MARK_SCRIPT)], env=env, capture_output=True, text=True, check=False)
+        second = subprocess.run(["bash", str(DOCKER_MARK_SCRIPT)], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        self.assertEqual(
+            insert_log.read_text(encoding="utf-8").splitlines(),
+            ["-I DOCKER-USER 1 -i tailscale0 -j MARK --set-xmark 0x40000/0xff0000"],
+        )
+
+    def test_docker_mark_fails_loudly_without_iptables_or_docker_user_chain(self) -> None:
+        empty_bin = self.tmpdir / "no_iptables"
+        empty_bin.mkdir()
+        res_missing = subprocess.run(
+            ["bash", str(DOCKER_MARK_SCRIPT)],
+            env={"PATH": _isolated_tool_path(empty_bin)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res_missing.returncode, 0)
+        self.assertIn("iptables command not found", res_missing.stderr)
+
+        no_chain_bin = self.tmpdir / "no_chain"
+        _write_exec(no_chain_bin / "iptables", "#!/usr/bin/env bash\nexit 1\n")
+        res_chain = subprocess.run(
+            ["bash", str(DOCKER_MARK_SCRIPT)],
+            env={"PATH": _isolated_tool_path(no_chain_bin)},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertNotEqual(res_chain.returncode, 0)
+        self.assertIn("DOCKER-USER chain does not exist", res_chain.stderr)
+
     def test_tailscale_files_contain_no_auth_keys_or_hardcoded_nics(self) -> None:
         targets = (
             INSTALL_SCRIPT,
             UDP_GRO_SCRIPT,
+            DOCKER_MARK_SCRIPT,
             SYSCTL_CONF,
             UDP_GRO_SERVICE,
+            DOCKER_MARK_SERVICE,
             REPO_ROOT / "yggdrasil_os" / "manifests" / "gaia.json",
             REPO_ROOT / "yggdrasil_os" / "manifests" / "muspelheim.json",
         )

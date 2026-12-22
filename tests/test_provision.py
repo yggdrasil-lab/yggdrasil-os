@@ -47,9 +47,9 @@ SHIM_SCRIPTS = (
 
 EXPECTED_TURNKEY_SYMLINKS = {
     "morning-copilot": "Forge/odin/hermes-agent/scripts/morning_copilot_aggregator.py",
-    "mnemosyne-dreaming": "Forge/odin/hermes-agent/scripts/mnemosyne_consolidate_daemon.py",
-    "mnemosyne-associative": "Forge/odin/hermes-agent/scripts/mnemosyne_associative.py",
-    "mnemosyne-hygiene-audit": "Forge/odin/hermes-agent/scripts/mnemosyne_temporal_hygiene.py",
+    "mnemosyne-dreaming": "Forge/odin/mnemosyne/scripts/mnemosyne_consolidate_daemon.py",
+    "mnemosyne-associative": "Forge/odin/mnemosyne/scripts/mnemosyne_associative.py",
+    "mnemosyne-hygiene-audit": "Forge/odin/mnemosyne/scripts/mnemosyne_temporal_hygiene.py",
     "mimir-code": "Forge/odin/hermes-agent/scripts/mimir_code_graph.py",
     "forseti-visual-gatekeeper": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forseti_visual_gatekeeper.py",
     "publish-pwa-visual-review": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/publish_pwa_visual_review.py",
@@ -226,7 +226,7 @@ class TestHostProvisioning(unittest.TestCase):
             self.assertTrue(installed.is_file(), f"Missing {script_name}")
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
 
-        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "agy-background-kanban"):
+        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "mnemosyne-dreaming-run", "agy-background-kanban"):
             central = ctx.effective_central_bin_dir / cli_name
             link = ctx.effective_user_local_bin / cli_name
             self.assertTrue(central.is_file())
@@ -239,6 +239,8 @@ class TestHostProvisioning(unittest.TestCase):
             "agy-background-kanban.service",
             "agy-background-kanban.path",
             "agy-background-kanban.timer",
+            "mnemosyne-dreaming.service",
+            "mnemosyne-dreaming.timer",
         ):
             unit_path = self.root_dir / "etc" / "systemd" / "system" / unit_name
             self.assertTrue(unit_path.is_file(), f"Missing {unit_name}")
@@ -272,6 +274,7 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertIn(("systemctl", "enable", "--now", "agy-hub.service"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "agy-background-kanban.path"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "agy-background-kanban.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "mnemosyne-dreaming.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "gaia-cleanup.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "gaia-container-prune.timer"), systemctl_calls)
 

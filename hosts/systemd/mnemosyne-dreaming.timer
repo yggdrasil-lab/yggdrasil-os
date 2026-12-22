@@ -1,0 +1,10 @@
+[Unit]
+Description=Nightly Mnemosyne Dreaming Consolidation Timer
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Mnemosyne Dreaming Consolidation Daemon
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mnemosyne-dreaming-run
+TimeoutStartSec=600

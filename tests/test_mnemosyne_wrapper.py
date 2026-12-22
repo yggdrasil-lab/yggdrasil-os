@@ -18,6 +18,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 MNEMOSYNE_SCRIPT = REPO_ROOT / "hosts" / "scripts" / "mnemosyne.sh"
+DREAMING_RUN_SCRIPT = REPO_ROOT / "hosts" / "scripts" / "mnemosyne-dreaming-run.sh"
+DREAMING_SERVICE = REPO_ROOT / "hosts" / "systemd" / "mnemosyne-dreaming.service"
+DREAMING_TIMER = REPO_ROOT / "hosts" / "systemd" / "mnemosyne-dreaming.timer"
 SETUP_GAIA_SCRIPT = REPO_ROOT / "hosts" / "setup_gaia.sh"
 
 
@@ -158,8 +161,8 @@ class TestMnemosyneWrapper(unittest.TestCase):
             "        sys.stderr.write(entry['stderr'])\n"
             "    sys.exit(entry.get('rc', 0))\n"
             "if cmd == 'exec':\n"
-            "    if '/opt/hermes/.venv/bin/python' in sys.argv:\n"
-            "        py_idx = sys.argv.index('/opt/hermes/.venv/bin/python')\n"
+            "    if 'python3' in sys.argv and '-c' in sys.argv:\n"
+            "        py_idx = sys.argv.index('python3')\n"
             "        res = subprocess.run([sys.executable] + sys.argv[py_idx + 1:], check=False)\n"
             "        sys.exit(res.returncode)\n"
             "    sys.stdout.write('fake-mnemosyne-ok\\n')\n"
@@ -200,9 +203,10 @@ class TestMnemosyneWrapper(unittest.TestCase):
         return env
 
     def test_scripts_syntax_and_setup_gaia_wiring(self) -> None:
-        mode = stat.S_IMODE(MNEMOSYNE_SCRIPT.stat().st_mode)
-        self.assertEqual(mode & 0o111, 0o111, "mnemosyne.sh must be executable")
-        for script in (MNEMOSYNE_SCRIPT, SETUP_GAIA_SCRIPT):
+        for script in (MNEMOSYNE_SCRIPT, DREAMING_RUN_SCRIPT):
+            mode = stat.S_IMODE(script.stat().st_mode)
+            self.assertEqual(mode & 0o111, 0o111, f"{script.name} must be executable")
+        for script in (MNEMOSYNE_SCRIPT, DREAMING_RUN_SCRIPT, SETUP_GAIA_SCRIPT):
             with self.subTest(script=script.name):
                 res = subprocess.run(
                     ["bash", "-n", str(script)],
@@ -223,6 +227,12 @@ class TestMnemosyneWrapper(unittest.TestCase):
         manifest = load_manifest("gaia")
         self.assertTrue(
             any(c.src == "hosts/scripts/mnemosyne.sh" and c.bin_name == "mnemosyne" for c in manifest.central_clis)
+        )
+        self.assertTrue(
+            any(
+                c.src == "hosts/scripts/mnemosyne-dreaming-run.sh" and c.bin_name == "mnemosyne-dreaming-run"
+                for c in manifest.central_clis
+            )
         )
 
         class _NoopRunner:
@@ -256,6 +266,12 @@ class TestMnemosyneWrapper(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(installed_bin.stat().st_mode), 0o755)
         self.assertTrue(linked_bin.is_symlink())
         self.assertEqual(Path(os.readlink(linked_bin)), installed_bin)
+        dreaming_bin = central_bin / "mnemosyne-dreaming-run"
+        dreaming_link = user_bin / "mnemosyne-dreaming-run"
+        self.assertTrue(dreaming_bin.is_file())
+        self.assertEqual(stat.S_IMODE(dreaming_bin.stat().st_mode), 0o755)
+        self.assertTrue(dreaming_link.is_symlink())
+        self.assertEqual(Path(os.readlink(dreaming_link)), dreaming_bin)
 
     def test_help_and_no_args_fast_path_skips_docker(self) -> None:
         self._set_ps_responses([{"rc": 1, "stdout": ""}])
@@ -326,8 +342,10 @@ class TestMnemosyneWrapper(unittest.TestCase):
         exec_calls = [c for c in self._read_calls() if c[0] == "exec"]
         self.assertEqual(len(exec_calls), 2)
         for call in exec_calls:
-            self.assertEqual(call[0:5], ["exec", "-i", call[2], "/opt/hermes/.venv/bin/python", "-c"])
-            self.assertNotIn("/opt/hermes/.venv/bin/mnemosyne", call)
+            self.assertEqual(call[0:5], ["exec", "-i", call[2], "python3", "-c"])
+            self.assertIn("/opt/data/data", call[5])
+            self.assertNotIn("/opt/data/.hermes/mnemosyne/data", call[5])
+            self.assertNotIn("mnemosyne", call[0:5])
 
     def test_get_not_found_exits_one_with_clear_error(self) -> None:
         self._set_ps_responses([{"rc": 0, "stdout": "cid-get-missing\n"}])
@@ -361,7 +379,7 @@ class TestMnemosyneWrapper(unittest.TestCase):
                     "ps",
                     "-q",
                     "-f",
-                    "name=odin_huginn-gateway",
+                    "name=odin_mnemosyne",
                     "-f",
                     "status=running",
                 ],
@@ -369,7 +387,7 @@ class TestMnemosyneWrapper(unittest.TestCase):
                     "exec",
                     "-i",
                     "cid-running-123",
-                    "/opt/hermes/.venv/bin/mnemosyne",
+                    "mnemosyne",
                     "recall",
                     "hello world",
                     "5",
@@ -413,7 +431,7 @@ class TestMnemosyneWrapper(unittest.TestCase):
         calls = self._read_calls()
         self.assertEqual(
             calls[1],
-            ["exec", "-it", "cid-tty-999", "/opt/hermes/.venv/bin/mnemosyne", "stats"],
+            ["exec", "-it", "cid-tty-999", "mnemosyne", "stats"],
         )
 
     def test_transient_empty_or_stopped_container_retries_and_succeeds(self) -> None:
@@ -443,7 +461,7 @@ class TestMnemosyneWrapper(unittest.TestCase):
                     "exec",
                     "-i",
                     "cid-recovered-789",
-                    "/opt/hermes/.venv/bin/mnemosyne",
+                    "mnemosyne",
                     "recall",
                     "rolling update",
                 ]
@@ -460,11 +478,85 @@ class TestMnemosyneWrapper(unittest.TestCase):
             check=False,
         )
         self.assertEqual(res.returncode, 1)
-        self.assertIn("odin_huginn-gateway", res.stderr)
-        self.assertIn("timeout 5 docker service ps odin_huginn-gateway", res.stderr)
+        self.assertIn("odin_mnemosyne", res.stderr)
+        self.assertIn("timeout 5 docker service ps odin_mnemosyne", res.stderr)
         calls = self._read_calls()
         self.assertEqual(len(calls), 3)
         self.assertTrue(all(c[0] == "ps" for c in calls))
+
+    def test_dreaming_run_invokes_daemon_and_forwards_extra_args(self) -> None:
+        self._set_ps_responses([{"rc": 0, "stdout": "cid-dream-001\n"}])
+        res = subprocess.run(
+            [str(DREAMING_RUN_SCRIPT), "--dry-run"],
+            env=self._base_env(),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(
+            self._read_calls(),
+            [
+                ["ps", "-q", "-f", "name=odin_mnemosyne", "-f", "status=running"],
+                [
+                    "exec",
+                    "-i",
+                    "cid-dream-001",
+                    "python3",
+                    "/app/scripts/mnemosyne_consolidate_daemon.py",
+                    "--batch-size",
+                    "50",
+                    "--notify-discord",
+                    "--dry-run",
+                ],
+            ],
+        )
+
+    def test_dreaming_run_retries_and_fails_loudly_when_missing(self) -> None:
+        self._set_ps_responses([{"rc": 0, "stdout": ""}, {"rc": 0, "stdout": "cid-dream-002\n"}])
+        ok_res = subprocess.run(
+            [str(DREAMING_RUN_SCRIPT)],
+            env=self._base_env({"MNEMOSYNE_WAIT_RETRIES": "2", "MNEMOSYNE_WAIT_SLEEP": "0"}),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(ok_res.returncode, 0, ok_res.stderr)
+        self.assertEqual(len([c for c in self._read_calls() if c[0] == "ps"]), 2)
+
+        self.log_file.unlink(missing_ok=True)
+        self._set_ps_responses([{"rc": 0, "stdout": ""}])
+        fail_res = subprocess.run(
+            [str(DREAMING_RUN_SCRIPT)],
+            env=self._base_env({"MNEMOSYNE_WAIT_RETRIES": "1", "MNEMOSYNE_WAIT_SLEEP": "0"}),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(fail_res.returncode, 1)
+        self.assertIn("odin_mnemosyne", fail_res.stderr)
+        self.assertIn("timeout 5 docker service ps odin_mnemosyne", fail_res.stderr)
+        calls = self._read_calls()
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all(c[0] == "ps" for c in calls))
+
+    def test_dreaming_systemd_units_match_contract(self) -> None:
+        service_text = DREAMING_SERVICE.read_text(encoding="utf-8")
+        timer_text = DREAMING_TIMER.read_text(encoding="utf-8")
+        for expected in (
+            "Type=oneshot",
+            "After=docker.service",
+            "Wants=docker.service",
+            "ExecStart=/usr/local/bin/mnemosyne-dreaming-run",
+            "TimeoutStartSec=600",
+        ):
+            self.assertIn(expected, service_text)
+        for expected in (
+            "OnCalendar=*-*-* 03:30:00",
+            "Persistent=true",
+            "WantedBy=timers.target",
+        ):
+            self.assertIn(expected, timer_text)
 
 
 if __name__ == "__main__":

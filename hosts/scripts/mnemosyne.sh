@@ -4,7 +4,7 @@ set -euo pipefail
 # ==============================================================================
 # Yggdrasil OS - Host Mnemosyne CLI Wrapper
 # ==============================================================================
-# Executes the Mnemosyne CLI inside the running odin_huginn-gateway Swarm
+# Executes the Mnemosyne CLI inside the running odin_mnemosyne Swarm
 # container, retrying briefly across rolling Swarm updates and failing loudly
 # when no running container is available.
 # Fast-paths --help/-h/help/no-args (<1ms, zero docker exec) and `get <id>`
@@ -12,13 +12,13 @@ set -euo pipefail
 # ==============================================================================
 
 DOCKER_BIN="${DOCKER_BIN:-docker}"
-CONTAINER_NAME="${CONTAINER_NAME:-odin_huginn-gateway}"
+CONTAINER_NAME="${CONTAINER_NAME:-odin_mnemosyne}"
 WAIT_RETRIES="${MNEMOSYNE_WAIT_RETRIES:-5}"
 WAIT_SLEEP="${MNEMOSYNE_WAIT_SLEEP:-2}"
 
 print_usage() {
     cat <<'EOF'
-Mnemosyne - Host CLI Wrapper (runs inside Odin Swarm container)
+Mnemosyne - Host CLI Wrapper (runs inside odin_mnemosyne Swarm container)
 
 Usage:
   mnemosyne <command> [args...]
@@ -32,7 +32,7 @@ Common Commands:
   export [file.json]            Export memories
 
 Environment:
-  CONTAINER_NAME                Target container filter (default: odin_huginn-gateway)
+  CONTAINER_NAME                Target container filter (default: odin_mnemosyne)
   MNEMOSYNE_WAIT_RETRIES        Container lookup retries (default: 5)
   MNEMOSYNE_WAIT_SLEEP          Seconds between retries (default: 2)
 
@@ -94,7 +94,7 @@ import contextlib, json, os, sqlite3, sys
 
 memory_id = sys.argv[1]
 db_path = os.environ.get("MNEMOSYNE_DB_PATH") or os.path.join(
-    os.environ.get("MNEMOSYNE_DATA_DIR", "/opt/data/.hermes/mnemosyne/data"),
+    os.environ.get("MNEMOSYNE_DATA_DIR", "/opt/data/data"),
     "mnemosyne.db",
 )
 if not os.path.exists(db_path):
@@ -138,11 +138,11 @@ if found is None:
 
 print(json.dumps({"status": "ok", "memory": found}, indent=2, ensure_ascii=False))
 '
-    exec "${DOCKER_BIN}" exec -i "${CONTAINER}" /opt/hermes/.venv/bin/python -c "${GET_PYTHON_SCRIPT}" "$2"
+    exec "${DOCKER_BIN}" exec -i "${CONTAINER}" python3 -c "${GET_PYTHON_SCRIPT}" "$2"
 fi
 
 if [ -t 0 ] && [ -t 1 ]; then
-    exec "${DOCKER_BIN}" exec -it "${CONTAINER}" /opt/hermes/.venv/bin/mnemosyne "$@"
+    exec "${DOCKER_BIN}" exec -it "${CONTAINER}" mnemosyne "$@"
 else
-    exec "${DOCKER_BIN}" exec -i "${CONTAINER}" /opt/hermes/.venv/bin/mnemosyne "$@"
+    exec "${DOCKER_BIN}" exec -i "${CONTAINER}" mnemosyne "$@"
 fi

@@ -83,10 +83,11 @@ class PostCommandSpec:
 
 @dataclass(frozen=True)
 class SystemdSpec:
-    """Systemd units to enable on the target host."""
+    """Systemd units to enable or disable on the target host."""
 
     enable: tuple[str, ...]
     enable_now: tuple[str, ...]
+    disable_now: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -154,6 +155,7 @@ def _parse_manifest(raw: dict[str, Any]) -> HostManifest:
         systemd=SystemdSpec(
             enable=tuple(systemd_raw.get("enable", ())),
             enable_now=tuple(systemd_raw.get("enable_now", ())),
+            disable_now=tuple(systemd_raw.get("disable_now", ())),
         ),
         install_cleanup_timer=bool(raw.get("install_cleanup_timer", False)),
         vault_sweeps=bool(raw.get("vault_sweeps", False)),

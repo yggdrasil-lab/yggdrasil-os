@@ -46,11 +46,11 @@ SHIM_SCRIPTS = (
 )
 
 EXPECTED_TURNKEY_SYMLINKS = {
-    "morning-copilot": "Forge/odin/hermes-agent/scripts/morning_copilot_aggregator.py",
+    "morning-copilot": "Forge/odin/ops/scripts/morning_copilot_aggregator.py",
     "mnemosyne-dreaming": "Forge/odin/mnemosyne/scripts/mnemosyne_consolidate_daemon.py",
     "mnemosyne-associative": "Forge/odin/mnemosyne/scripts/mnemosyne_associative.py",
     "mnemosyne-hygiene-audit": "Forge/odin/mnemosyne/scripts/mnemosyne_temporal_hygiene.py",
-    "mimir-code": "Forge/odin/hermes-agent/scripts/mimir_code_graph.py",
+    "mimir-code": "Forge/odin/ops/scripts/mimir_code_graph.py",
     "forseti-visual-gatekeeper": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forseti_visual_gatekeeper.py",
     "publish-pwa-visual-review": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/publish_pwa_visual_review.py",
     "create-forge-pr": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/create_forge_pr.py",
@@ -73,6 +73,7 @@ class FakeCommandRunner:
         *,
         available_commands: set[str] | None = None,
         docker_info_rc: int = 0,
+        on_call=None,
     ) -> None:
         self.calls: list[tuple[tuple[str, ...], dict[str, str] | None, str | None]] = []
         self.available_commands = (
@@ -81,6 +82,7 @@ class FakeCommandRunner:
             else available_commands
         )
         self.docker_info_rc = docker_info_rc
+        self._on_call = on_call
 
     def run(
         self,
@@ -93,6 +95,8 @@ class FakeCommandRunner:
         cmd = tuple(argv)
         env_copy = dict(env) if env is not None else None
         self.calls.append((cmd, env_copy, input_text))
+        if self._on_call is not None:
+            self._on_call(cmd)
         if cmd[:2] == ("docker", "info"):
             return CommandResult(self.docker_info_rc, "", "")
         if cmd[:2] == ("systemctl", "list-timers"):
@@ -150,11 +154,29 @@ class TestHostProvisioning(unittest.TestCase):
 
     def test_gaia_provisioning_enforces_all_invariants(self) -> None:
         ctx = self._gaia_ctx(sudo_user="tester")
-        runner = FakeCommandRunner()
+        retired_files = [
+            self.root_dir / "etc" / "systemd" / "system" / "agy-background-kanban.service",
+            self.root_dir / "etc" / "systemd" / "system" / "agy-background-kanban.path",
+            self.root_dir / "etc" / "systemd" / "system" / "agy-background-kanban.timer",
+            ctx.effective_central_bin_dir / "agy-background-kanban",
+            ctx.effective_user_local_bin / "agy-background-kanban",
+        ]
+        disable_seen_while_present: list[str] = []
+
+        def _record_disable(cmd: tuple[str, ...]) -> None:
+            if cmd[:3] == ("systemctl", "disable", "--now"):
+                if all(path.exists() for path in retired_files):
+                    disable_seen_while_present.append(cmd[3])
+
+        runner = FakeCommandRunner(on_call=_record_disable)
+
+        for path in retired_files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("retired", encoding="utf-8")
 
         # Pre-seed deprecated files, Hermes sockets, agy, vault .git, Forge artifacts, stale CLI
         deprecated = self.root_dir / "usr" / "local" / "bin" / "notify-discord.sh"
-        deprecated.parent.mkdir(parents=True)
+        deprecated.parent.mkdir(parents=True, exist_ok=True)
         deprecated.write_text("old", encoding="utf-8")
         stale_pruner = self.root_dir / "usr" / "local" / "bin" / "prune-network-endpoints"
         stale_pruner.write_text("old-pruner", encoding="utf-8")
@@ -186,12 +208,36 @@ class TestHostProvisioning(unittest.TestCase):
 
         self.assertFalse(deprecated.exists())
         self.assertFalse(stale_pruner.exists())
+        for path in retired_files:
+            self.assertFalse(path.exists(), f"Retired path still exists: {path}")
+        self.assertEqual(
+            disable_seen_while_present,
+            [
+                "agy-background-kanban.timer",
+                "agy-background-kanban.path",
+                "agy-background-kanban.service",
+            ],
+        )
         gaia_manifest = load_manifest("gaia")
         self.assertIn("/usr/local/bin/prune-network-endpoints", gaia_manifest.remove_paths)
         self.assertNotIn("/usr/local/bin/prune-network-endpoints", [a.dest for a in gaia_manifest.assets])
+        self.assertFalse(any("agy-background-kanban" in c.bin_name for c in gaia_manifest.central_clis))
+        self.assertFalse(any("agy-background-kanban" in a.dest for a in gaia_manifest.assets))
+        self.assertFalse(any("agy-background-kanban" in u for u in gaia_manifest.systemd.enable_now))
+        self.assertEqual(
+            gaia_manifest.systemd.disable_now,
+            (
+                "agy-background-kanban.timer",
+                "agy-background-kanban.path",
+                "agy-background-kanban.service",
+            ),
+        )
         self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "prune-network-endpoints.sh").exists())
         self.assertFalse((REPO_ROOT / "network" / "prune_network_endpoints.py").exists())
+        self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "agy-background-kanban.sh").exists())
+        self.assertFalse((REPO_ROOT / "yggdrasil_os" / "kanban").exists())
         self.assertTrue((self.root_dir / "opt" / "odin" / "hermes" / "triggers" / "antigravity").is_dir())
+        self.assertTrue((self.root_dir / "opt" / "odin" / "ops" / "topic-watches").is_dir())
         self.assertTrue((self.root_dir / "opt" / "kratos" / "data").is_dir())
         self.assertTrue((self.root_dir / "opt" / "eir" / "data").is_dir())
         self.assertTrue((self.root_dir / "opt" / "iris" / "data").is_dir())
@@ -226,7 +272,7 @@ class TestHostProvisioning(unittest.TestCase):
             self.assertTrue(installed.is_file(), f"Missing {script_name}")
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
 
-        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "mnemosyne-dreaming-run", "agy-background-kanban"):
+        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "mnemosyne-dreaming-run", "odin-ops-run"):
             central = ctx.effective_central_bin_dir / cli_name
             link = ctx.effective_user_local_bin / cli_name
             self.assertTrue(central.is_file())
@@ -236,11 +282,14 @@ class TestHostProvisioning(unittest.TestCase):
 
         for unit_name in (
             "agy-hub.service",
-            "agy-background-kanban.service",
-            "agy-background-kanban.path",
-            "agy-background-kanban.timer",
             "mnemosyne-dreaming.service",
             "mnemosyne-dreaming.timer",
+            "odin-executive-briefing.service",
+            "odin-executive-briefing.timer",
+            "odin-daily-briefing.service",
+            "odin-daily-briefing.timer",
+            "odin-topic-watch.service",
+            "odin-topic-watch.timer",
         ):
             unit_path = self.root_dir / "etc" / "systemd" / "system" / unit_name
             self.assertTrue(unit_path.is_file(), f"Missing {unit_name}")
@@ -272,9 +321,18 @@ class TestHostProvisioning(unittest.TestCase):
         systemctl_calls = [cmd for cmd, _, _ in runner.calls if cmd[0] == "systemctl"]
         self.assertIn(("systemctl", "enable", "--now", "update-github-runner.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "agy-hub.service"), systemctl_calls)
-        self.assertIn(("systemctl", "enable", "--now", "agy-background-kanban.path"), systemctl_calls)
-        self.assertIn(("systemctl", "enable", "--now", "agy-background-kanban.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "disable", "--now", "agy-background-kanban.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "disable", "--now", "agy-background-kanban.path"), systemctl_calls)
+        self.assertIn(("systemctl", "disable", "--now", "agy-background-kanban.service"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "mnemosyne-dreaming.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "odin-executive-briefing.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "odin-daily-briefing.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "odin-topic-watch.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "daemon-reload"), systemctl_calls)
+        self.assertLess(
+            systemctl_calls.index(("systemctl", "disable", "--now", "agy-background-kanban.service")),
+            systemctl_calls.index(("systemctl", "daemon-reload")),
+        )
         self.assertIn(("systemctl", "enable", "--now", "gaia-cleanup.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "gaia-container-prune.timer"), systemctl_calls)
 
@@ -455,6 +513,39 @@ class TestHostProvisioning(unittest.TestCase):
     def test_manifests_parse_cleanly(self) -> None:
         self.assertEqual(load_manifest("gaia").host, "gaia")
         self.assertEqual(load_manifest("muspelheim").host, "muspelheim")
+
+    def test_disable_now_only_manifest_runs_disable_and_daemon_reload(self) -> None:
+        from yggdrasil_os.manifest import HostManifest, SystemdSpec
+
+        ctx = self._gaia_ctx(sudo_user="tester")
+        runner = FakeCommandRunner()
+        manifest = HostManifest(
+            host="test-disable",
+            remove_paths=(),
+            pre_scripts=(),
+            directories=(),
+            recursive_chowns=(),
+            non_recursive_chowns=(),
+            recursive_chmods=(),
+            path_modes=(),
+            assets=(),
+            central_clis=(),
+            turnkey_symlinks=(),
+            conditional_symlinks=(),
+            git_global_config=(),
+            post_commands=(),
+            systemd=SystemdSpec(enable=(), enable_now=(), disable_now=("old.timer",)),
+            install_cleanup_timer=False,
+            vault_sweeps=False,
+        )
+        provision_host("test-disable", ctx, runner, self.fetcher, manifest=manifest)
+        self.assertEqual(
+            [cmd for cmd, _, _ in runner.calls],
+            [
+                ("systemctl", "disable", "--now", "old.timer"),
+                ("systemctl", "daemon-reload"),
+            ],
+        )
 
 
 class TestZeroCloneShims(unittest.TestCase):

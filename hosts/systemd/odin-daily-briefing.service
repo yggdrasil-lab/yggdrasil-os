@@ -1,0 +1,10 @@
+[Unit]
+Description=Run Odin Ops Daily Briefing
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+After=docker.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/odin-ops-run daily-briefing
+TimeoutStartSec=600

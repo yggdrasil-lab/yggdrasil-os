@@ -187,6 +187,7 @@ def provision_host(
     """Provision directories, permissions, CLIs, symlinks, and units for host."""
     spec = load_manifest(host) if manifest is None else manifest
     _run_pre_scripts(spec.pre_scripts, runner, fetcher)
+    _disable_systemd_units(spec.systemd.disable_now, runner)
     _remove_paths(spec.remove_paths, ctx)
     _ensure_directories(spec.directories, ctx)
     _apply_chowns(spec.recursive_chowns, ctx, runner, recursive=True)
@@ -477,8 +478,15 @@ def _run_post_commands(
         runner.run(argv, env=env)
 
 
+def _disable_systemd_units(units: tuple[str, ...], runner: CommandRunner) -> None:
+    if not units or not runner.has_command("systemctl"):
+        return
+    for unit in units:
+        runner.run(["systemctl", "disable", "--now", unit], check=False)
+
+
 def _enable_manifest_systemd(spec: HostManifest, runner: CommandRunner) -> None:
-    if not spec.systemd.enable and not spec.systemd.enable_now:
+    if not spec.systemd.enable and not spec.systemd.enable_now and not spec.systemd.disable_now:
         return
     if not runner.has_command("systemctl"):
         return

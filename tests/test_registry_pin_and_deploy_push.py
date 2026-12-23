@@ -613,14 +613,14 @@ class TestDeployPushDedupAndRetry(unittest.TestCase):
         )
         self.assertEqual(rc, 0, err + out)
         self.assertEqual(docker.pushed.count("registry.example.invalid/hermes-agent:odin"), 1)
-        self.assertEqual(
-            set(docker.pushed),
-            {
-                "registry.example.invalid/hermes-agent:odin",
-                "registry.example.invalid/jev-shim:odin",
-                "registry.example.invalid/mnemosyne:odin",
-            },
-        )
+        expected_images = {
+            "registry.example.invalid/hermes-agent:odin",
+            "registry.example.invalid/jev-shim:odin",
+            "registry.example.invalid/mnemosyne:odin",
+        }
+        if "odin-ops:" in odin_compose.read_text(encoding="utf-8"):
+            expected_images.add("registry.example.invalid/odin-ops:odin")
+        self.assertEqual(set(docker.pushed), expected_images)
         for excluded in ["postgres", "ollama", "searxng", "muninn", "open-webui"]:
             for item in docker.pushed:
                 self.assertNotIn(excluded, item)

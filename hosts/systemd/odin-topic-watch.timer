@@ -1,0 +1,10 @@
+[Unit]
+Description=Weekly Odin Ops Topic Watch Timer
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+
+[Timer]
+OnCalendar=Mon *-*-* 09:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

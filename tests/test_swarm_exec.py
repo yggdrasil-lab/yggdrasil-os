@@ -281,14 +281,20 @@ class TestSwarmExecDelimiter(_SwarmExecTestBase):
 
         self.assertEqual(rc, 1)
         self.assertEqual(stdout, "")
-        self.assertIn("Usage: swarm-exec <service_pattern> [--] <command...>", stderr)
+        self.assertIn(
+            "Usage: swarm-exec [-n|--no-stdin] <service_pattern> [--] <command...>",
+            stderr,
+        )
         self.assertFalse(self.exec_args_log.exists())
 
     def test_missing_command_without_delimiter_prints_usage_and_exits_one(self) -> None:
         rc, stdout, stderr = self._run_piped(["svc"])
 
         self.assertEqual(rc, 1)
-        self.assertIn("Usage: swarm-exec <service_pattern> [--] <command...>", stdout + stderr)
+        self.assertIn(
+            "Usage: swarm-exec [-n|--no-stdin] <service_pattern> [--] <command...>",
+            stdout + stderr,
+        )
         self.assertFalse(self.exec_args_log.exists())
 
 
@@ -298,7 +304,12 @@ class TestSwarmExecHelp(_SwarmExecTestBase):
 
         self.assertEqual(rc, 0)
         self.assertEqual(stderr, "")
-        self.assertIn("Usage: swarm-exec <service_pattern> [--] <command...>", stdout)
+        self.assertIn(
+            "Usage: swarm-exec [-n|--no-stdin] <service_pattern> [--] <command...>",
+            stdout,
+        )
+        self.assertIn("-n, --no-stdin", stdout)
+        self.assertIn("swarm-exec -n plutus-api -- python3 -c 'print(1)'", stdout)
         self.assertIn("Examples:", stdout)
         self.assertFalse(self.exec_args_log.exists())
 
@@ -307,6 +318,80 @@ class TestSwarmExecHelp(_SwarmExecTestBase):
 
     def test_long_help_prints_usage_and_exits_zero(self) -> None:
         self._assert_help_flag_exits_zero("--help")
+
+
+class TestSwarmExecNoStdin(_SwarmExecTestBase):
+    def test_no_stdin_piped_omits_i_and_t_and_closes_stdin(self) -> None:
+        cases = [
+            ("short_flag", ["-n", "test_service", "cat"]),
+            (
+                "long_flag_with_delimiter",
+                ["--no-stdin", "test_service", "--", "cat"],
+            ),
+        ]
+        for label, cli_args in cases:
+            with self.subTest(case=label):
+                self.exec_args_log.unlink(missing_ok=True)
+                self.stdin_log.unlink(missing_ok=True)
+                rc, stdout, stderr = self._run_piped(
+                    cli_args,
+                    stdin_data="should-not-reach-container\n",
+                    extra_env={"MOCK_CAPTURE_STDIN": "1"},
+                )
+                self.assertEqual(rc, 0, stderr)
+                args = self.exec_args_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(args, ["exec", "abc123def456", "cat"])
+                self.assertEqual(self.stdin_log.read_text(encoding="utf-8"), "")
+                self.assertEqual(stdout, "")
+
+    def test_no_stdin_pty_omits_i_and_t_and_closes_stdin(self) -> None:
+        cases = [
+            ("short_flag", ["-n", "test_service", "cat"]),
+            (
+                "long_flag_with_delimiter",
+                ["--no-stdin", "test_service", "--", "cat"],
+            ),
+        ]
+        for label, cli_args in cases:
+            with self.subTest(case=label):
+                self.exec_args_log.unlink(missing_ok=True)
+                self.stdin_log.unlink(missing_ok=True)
+                rc, output = self._run_pty_both(
+                    cli_args,
+                    extra_env={"MOCK_CAPTURE_STDIN": "1"},
+                )
+                self.assertEqual(rc, 0, output.decode("utf-8", errors="replace"))
+                args = self.exec_args_log.read_text(encoding="utf-8").splitlines()
+                self.assertEqual(args, ["exec", "abc123def456", "cat"])
+                self.assertEqual(self.stdin_log.read_text(encoding="utf-8"), "")
+
+    def test_no_stdin_missing_pattern_or_command_exits_one(self) -> None:
+        cases = [
+            ["-n"],
+            ["--no-stdin"],
+            ["-n", "svc"],
+            ["--no-stdin", "svc", "--"],
+        ]
+        for cli_args in cases:
+            with self.subTest(args=cli_args):
+                self.exec_args_log.unlink(missing_ok=True)
+                rc, stdout, stderr = self._run_piped(cli_args)
+                self.assertEqual(rc, 1)
+                self.assertEqual(stdout, "")
+                self.assertIn(
+                    "Usage: swarm-exec [-n|--no-stdin] <service_pattern> [--] <command...>",
+                    stderr,
+                )
+                self.assertFalse(self.exec_args_log.exists())
+
+    def test_unknown_flag_before_pattern_exits_one(self) -> None:
+        rc, stdout, stderr = self._run_piped(["--bogus", "svc", "id"])
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("ERROR: Unknown option '--bogus'", stderr)
+        self.assertIn("Usage: swarm-exec [-n|--no-stdin]", stderr)
+        self.assertFalse(self.exec_args_log.exists())
 
 
 if __name__ == "__main__":

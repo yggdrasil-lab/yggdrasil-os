@@ -618,7 +618,7 @@ class TestDeployPushDedupAndRetry(unittest.TestCase):
             {
                 "registry.example.invalid/hermes-agent:odin",
                 "registry.example.invalid/jev-shim:odin",
-                "registry.example.invalid/mnemosyne-dashboard:odin",
+                "registry.example.invalid/mnemosyne:odin",
             },
         )
         for excluded in ["postgres", "ollama", "searxng", "muninn", "open-webui"]:

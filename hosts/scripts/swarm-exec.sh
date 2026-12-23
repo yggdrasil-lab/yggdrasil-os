@@ -9,22 +9,48 @@
 set -e
 
 print_usage() {
-    echo "Usage: swarm-exec <service_pattern> [--] <command...>"
+    echo "Usage: swarm-exec [-n|--no-stdin] <service_pattern> [--] <command...>"
+    echo ""
+    echo "Options:"
+    echo "  -n, --no-stdin  Close stdin (no -i/-t) for non-interactive/background runs"
+    echo "  -h, --help      Show this help message and exit"
     echo ""
     echo "Examples:"
     echo "  swarm-exec dumper ls -la /backups"
     echo "  swarm-exec iris-db -- psql -U iris"
     echo "  swarm-exec hermes python3 -c 'print(1)'"
+    echo "  swarm-exec -n plutus-api -- python3 -c 'print(1)'"
     echo "  swarm-exec eir-api sh"
 }
 
-if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
-    print_usage
-    exit 0
-fi
+NO_STDIN=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            print_usage
+            exit 0
+            ;;
+        -n|--no-stdin)
+            NO_STDIN=1
+            shift
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "ERROR: Unknown option '$1'" >&2
+            print_usage >&2
+            exit 1
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
 
 if [ $# -lt 2 ]; then
-    print_usage
+    print_usage >&2
     exit 1
 fi
 
@@ -36,7 +62,7 @@ if [ "${1:-}" = "--" ]; then
 fi
 
 if [ $# -lt 1 ]; then
-    echo "Usage: swarm-exec <service_pattern> [--] <command...>" >&2
+    print_usage >&2
     exit 1
 fi
 
@@ -57,7 +83,9 @@ else
     CID=$(echo "$MATCHES" | awk '{print $1}')
 fi
 
-if [ -t 0 ] && [ -t 1 ]; then
+if [ "$NO_STDIN" -eq 1 ]; then
+    exec docker exec "$CID" "$@" </dev/null
+elif [ -t 0 ] && [ -t 1 ]; then
     exec docker exec -it "$CID" "$@"
 elif [ ! -t 0 ]; then
     exec docker exec -i "$CID" "$@"

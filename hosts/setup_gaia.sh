@@ -41,3 +41,17 @@ else
 fi
 
 PYTHONPATH="${RUN_ROOT}${PYTHONPATH:+:${PYTHONPATH}}" python3 -m yggdrasil_os provision gaia "$@"
+
+FORGE_ROOT="/opt/atlas/vault/Forge"
+if command -v git >/dev/null 2>&1 && [ -d "${FORGE_ROOT}" ]; then
+    for repo in "${FORGE_ROOT}"/*; do
+        if [ -d "${repo}/.git" ] || [ -f "${repo}/.git" ]; then
+            origin_url="$(git -c safe.directory="${repo}" -C "${repo}" remote get-url origin 2>/dev/null || true)"
+            if [[ "${origin_url}" =~ ^(git@github\.com:|ssh://git@github\.com/)yggdrasil-lab/([^/]+\.git)$ ]]; then
+                https_url="https://github.com/yggdrasil-lab/${BASH_REMATCH[2]}"
+                git -c safe.directory="${repo}" -C "${repo}" remote set-url origin "${https_url}"
+                echo "Normalized origin remote to HTTPS: ${repo} -> ${https_url}"
+            fi
+        fi
+    done
+fi

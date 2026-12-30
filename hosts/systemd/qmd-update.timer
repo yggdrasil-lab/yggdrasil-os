@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly QMD Local Hybrid Search Index Update Timer
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+
+[Timer]
+OnCalendar=*-*-* 03:30:00
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

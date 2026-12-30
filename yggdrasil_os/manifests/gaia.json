@@ -20,6 +20,9 @@
     "/opt/odin/hermes/triggers/antigravity",
     "/opt/odin/ops/topic-watches",
     "/opt/odin/mnemosyne",
+    "/opt/odin/qmd",
+    "/opt/odin/qmd/cache",
+    "/opt/odin/qmd/config",
     "/mnt/storage/backups/odin/hermes",
     "/opt/apollo-core/jellystat",
     "/opt/apollo-core/prowlarr",
@@ -49,6 +52,7 @@
   "recursive_chowns": [
     {"path": "/opt/olympus/adguard", "owner": "1000:1000"},
     {"path": "/opt/odin", "owner": "1000:1000"},
+    {"path": "/opt/odin/qmd", "owner": "1000:1000"},
     {"path": "/mnt/storage/backups/odin/hermes", "owner": "1000:1000"},
     {"path": "/opt/apollo-core/jellystat", "owner": "1000:1000"},
     {"path": "/opt/apollo-core/prowlarr", "owner": "1000:1000"},
@@ -106,14 +110,17 @@
     {"src": "hosts/systemd/odin-daily-briefing.service", "dest": "/etc/systemd/system/odin-daily-briefing.service", "mode": "0644"},
     {"src": "hosts/systemd/odin-daily-briefing.timer", "dest": "/etc/systemd/system/odin-daily-briefing.timer", "mode": "0644"},
     {"src": "hosts/systemd/odin-topic-watch.service", "dest": "/etc/systemd/system/odin-topic-watch.service", "mode": "0644"},
-    {"src": "hosts/systemd/odin-topic-watch.timer", "dest": "/etc/systemd/system/odin-topic-watch.timer", "mode": "0644"}
+    {"src": "hosts/systemd/odin-topic-watch.timer", "dest": "/etc/systemd/system/odin-topic-watch.timer", "mode": "0644"},
+    {"src": "hosts/systemd/qmd-update.service", "dest": "/etc/systemd/system/qmd-update.service", "mode": "0644"},
+    {"src": "hosts/systemd/qmd-update.timer", "dest": "/etc/systemd/system/qmd-update.timer", "mode": "0644"}
   ],
   "central_clis": [
     {"src": "hosts/scripts/charon-restore.sh", "bin_name": "charon-restore"},
     {"src": "hosts/scripts/swarm-exec.sh", "bin_name": "swarm-exec"},
     {"src": "hosts/scripts/mnemosyne.sh", "bin_name": "mnemosyne"},
     {"src": "hosts/scripts/mnemosyne-dreaming-run.sh", "bin_name": "mnemosyne-dreaming-run"},
-    {"src": "hosts/scripts/odin-ops-run.sh", "bin_name": "odin-ops-run"}
+    {"src": "hosts/scripts/odin-ops-run.sh", "bin_name": "odin-ops-run"},
+    {"src": "hosts/scripts/qmd.sh", "bin_name": "qmd"}
   ],
   "release_binaries": [
     {
@@ -139,7 +146,7 @@
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/verify_forge_pr.py", "link_name": "verify-forge-pr"},
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forge_ship.py", "link_name": "forge-ship"},
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forge_merge_verify.py", "link_name": "forge-merge-verify"},
-    {"target": "/opt/odin/hermes/skills/health/workout/scripts/kratos_workout_cli.py", "link_name": "kratos-workout"},
+    {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/workout/scripts/kratos_workout_cli.py", "link_name": "kratos-workout"},
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/romm-ops/scripts/romm_manage.py", "link_name": "romm-manage"},
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/gaia-host-ops/scripts/safe_docker_run.py", "link_name": "safe-docker-run"},
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/fleet/scripts/huginn_recon.py", "link_name": "huginn-recon"},
@@ -169,7 +176,8 @@
       "mnemosyne-dreaming.timer",
       "odin-executive-briefing.timer",
       "odin-daily-briefing.timer",
-      "odin-topic-watch.timer"
+      "odin-topic-watch.timer",
+      "qmd-update.timer"
     ],
     "disable_now": [
       "agy-background-kanban.timer",

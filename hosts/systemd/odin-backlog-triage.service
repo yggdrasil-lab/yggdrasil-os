@@ -1,10 +1,10 @@
 [Unit]
-Description=Run Mnemosyne Dreaming Consolidation Daemon
+Description=Run Odin Ops Monthly Backlog Triage
 Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
 After=docker.service
 Wants=docker.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/mnemosyne-dreaming-run
+ExecStart=/usr/local/bin/odin-ops-run backlog-triage
 TimeoutStartSec=600

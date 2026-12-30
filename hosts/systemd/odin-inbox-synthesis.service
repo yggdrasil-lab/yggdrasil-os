@@ -1,0 +1,16 @@
+[Unit]
+Description=Run Nightly Odin Inbox Synthesis
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=raymund
+Group=raymund
+WorkingDirectory=/opt/atlas/vault
+Environment=HOME=/home/raymund
+Environment=PATH=/home/raymund/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=ANTIGRAVITY_CONFIG_DIR=/home/raymund/.gemini/antigravity-cli
+ExecStart=/usr/local/bin/odin-inbox-synthesis
+TimeoutStartSec=600

@@ -49,6 +49,43 @@ def _find_odin_compose() -> Path | None:
     return None
 
 
+def _parse_compose_build_images(
+    compose_text: str,
+    registry_prefix: str,
+    stack_name: str,
+) -> set[str]:
+    images: set[str] = set()
+    in_services = False
+    current_image: str | None = None
+    has_build = False
+    for raw_line in compose_text.splitlines():
+        if raw_line and not raw_line[0].isspace():
+            if in_services and current_image and has_build:
+                images.add(current_image)
+            in_services = raw_line.strip() == "services:"
+            current_image = None
+            has_build = False
+            continue
+        if not in_services:
+            continue
+        stripped = raw_line.strip()
+        if raw_line.startswith("  ") and not raw_line.startswith("    ") and stripped.endswith(":"):
+            if current_image and has_build:
+                images.add(current_image)
+            current_image = None
+            has_build = False
+        elif raw_line.startswith("    image:"):
+            raw_img = stripped.split(":", 1)[1].strip()
+            current_image = raw_img.replace("${REGISTRY_PREFIX}", registry_prefix).replace(
+                "${STACK_NAME}", stack_name
+            )
+        elif raw_line.startswith("    build:"):
+            has_build = True
+    if in_services and current_image and has_build:
+        images.add(current_image)
+    return images
+
+
 class TestBashSyntax(unittest.TestCase):
     def test_bash_syntax_valid(self) -> None:
         scripts = [
@@ -546,7 +583,7 @@ class TestDeployPushDedupAndRetry(unittest.TestCase):
         self.assertEqual(len(docker.pushed), 3)
         self.assertEqual(clock.sleeps, [5, 10])
 
-    def test_live_odin_compose_extracts_hermes_once(self) -> None:
+    def test_live_odin_compose_dedups_built_images(self) -> None:
         odin_compose = _find_odin_compose()
         docker_bin = shutil.which("docker")
         has_compose = (
@@ -612,15 +649,19 @@ class TestDeployPushDedupAndRetry(unittest.TestCase):
             stack_name="odin",
         )
         self.assertEqual(rc, 0, err + out)
-        self.assertEqual(docker.pushed.count("registry.example.invalid/hermes-agent:odin"), 1)
-        expected_images = {
-            "registry.example.invalid/hermes-agent:odin",
-            "registry.example.invalid/jev-shim:odin",
-            "registry.example.invalid/mnemosyne:odin",
-        }
-        if "odin-ops:" in odin_compose.read_text(encoding="utf-8"):
-            expected_images.add("registry.example.invalid/odin-ops:odin")
+        expected_images = _parse_compose_build_images(
+            odin_compose.read_text(encoding="utf-8"),
+            "registry.example.invalid/",
+            "odin",
+        )
+        self.assertEqual(len(docker.pushed), len(set(docker.pushed)))
         self.assertEqual(set(docker.pushed), expected_images)
+        for surviving in (
+            "registry.example.invalid/jev-shim:odin",
+            "registry.example.invalid/odin-ops:odin",
+            "registry.example.invalid/qmd:odin",
+        ):
+            self.assertIn(surviving, docker.pushed)
         for excluded in ["postgres", "ollama", "searxng", "muninn", "open-webui"]:
             for item in docker.pushed:
                 self.assertNotIn(excluded, item)
@@ -785,50 +826,19 @@ class TestKanbanDecommissionGuards(unittest.TestCase):
         )
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
 
-    def test_setup_gaia_preserves_hermes_perms_without_profiles(self) -> None:
-        from yggdrasil_os import (
-            CommandResult,
-            LocalOrRemoteAssetFetcher,
-            ProvisionContext,
-            load_manifest,
-            provision_host,
-        )
+    def test_setup_gaia_retires_hermes_and_mnemosyne_provisioning(self) -> None:
+        from yggdrasil_os import load_manifest
 
         manifest = load_manifest("gaia")
         manifest_text = (REPO_ROOT / "yggdrasil_os" / "manifests" / "gaia.json").read_text(encoding="utf-8")
         self.assertNotIn("profiles", manifest_text, "profiles must not remain in gaia manifest")
-        self.assertIn("/opt/odin/hermes", [pm.path for pm in manifest.path_modes])
-        self.assertIn("/opt/odin/hermes/gateway.sock", [pm.path for pm in manifest.path_modes])
-        self.assertIn("/opt/odin/hermes/gateway.lock", [pm.path for pm in manifest.path_modes])
-
-        root_dir = self.tmpdir / "root"
-        hermes_dir = root_dir / "opt" / "odin" / "hermes"
-        hermes_dir.mkdir(parents=True)
-        sock_file = hermes_dir / "gateway.sock"
-        lock_file = hermes_dir / "gateway.lock"
-        sock_file.write_text("", encoding="utf-8")
-        lock_file.write_text("", encoding="utf-8")
-        hermes_dir.chmod(0o775)
-        sock_file.chmod(0o644)
-        lock_file.chmod(0o644)
-
-        class _NoopRunner:
-            def run(self, argv, *, env=None, check=True, input_text=None):
-                return CommandResult(0, "", "")
-
-            def has_command(self, name):
-                return False
-
-        ctx = ProvisionContext(repo_root=REPO_ROOT, root_dir=root_dir, euid=0)
-        provision_host(
-            "gaia",
-            ctx,
-            _NoopRunner(),
-            LocalOrRemoteAssetFetcher(repo_root=REPO_ROOT, raw_base="https://example.invalid"),
-        )
-        self.assertEqual(stat.S_IMODE(hermes_dir.stat().st_mode), 0o755)
-        self.assertEqual(stat.S_IMODE(sock_file.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(lock_file.stat().st_mode), 0o600)
+        self.assertEqual(manifest.path_modes, ())
+        self.assertNotIn("/opt/odin/mnemosyne", [rc.path for rc in manifest.recursive_chmods])
+        self.assertIn("mnemosyne-dreaming.timer", manifest.systemd.disable_now)
+        self.assertIn("mnemosyne-dreaming.service", manifest.systemd.disable_now)
+        self.assertIn("/etc/systemd/system/mnemosyne-dreaming.service", manifest.remove_paths)
+        self.assertIn("/etc/systemd/system/mnemosyne-dreaming.timer", manifest.remove_paths)
+        self.assertIn("/usr/local/bin/mnemosyne", manifest.remove_paths)
 
 
 if __name__ == "__main__":

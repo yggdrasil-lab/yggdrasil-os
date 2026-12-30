@@ -215,23 +215,26 @@ class TestOdinOpsWrapper(unittest.TestCase):
         self.assertTrue(len(commits[0]["sha"]) == 40)
         self.assertIn("T", commits[0]["author_date"])
 
-    def test_topic_watch_skips_telemetry_and_stdin_flag(self) -> None:
-        self._set_state({})
-        res = subprocess.run(
-            [str(WRAPPER_SCRIPT), "topic-watch", "--dry-run"],
-            env=self._env(),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(
-            self._read_calls(),
-            [
-                ["ps", "-q", "-f", "name=odin_ops", "-f", "status=running"],
-                ["exec", "cid-ops-001", "python3", "/app/ops/run_job.py", "topic-watch", "--dry-run"],
-            ],
-        )
+    def test_topic_watch_and_backlog_triage_skip_telemetry(self) -> None:
+        for job in ("topic-watch", "backlog-triage"):
+            with self.subTest(job=job):
+                self.log_file.unlink(missing_ok=True)
+                self._set_state({})
+                res = subprocess.run(
+                    [str(WRAPPER_SCRIPT), job, "--dry-run"],
+                    env=self._env(),
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(
+                    self._read_calls(),
+                    [
+                        ["ps", "-q", "-f", "name=odin_ops", "-f", "status=running"],
+                        ["exec", "cid-ops-001", "python3", "/app/ops/run_job.py", job, "--dry-run"],
+                    ],
+                )
 
     def test_missing_container_retries_and_fails_loudly(self) -> None:
         self._set_state({"ps_responses": [{"rc": 0, "stdout": ""}]})
@@ -265,6 +268,7 @@ class TestOdinOpsWrapper(unittest.TestCase):
             ("odin-executive-briefing", "executive-briefing", "*-*-* 06:15:00"),
             ("odin-daily-briefing", "daily-briefing", "*-*-* 10:00:00"),
             ("odin-topic-watch", "topic-watch", "Mon *-*-* 09:00:00"),
+            ("odin-backlog-triage", "backlog-triage", "*-*-01 09:00:00"),
         )
         for unit_base, job, schedule in specs:
             with self.subTest(unit=unit_base):

@@ -54,9 +54,6 @@ SHIM_SCRIPTS = (
 
 EXPECTED_TURNKEY_SYMLINKS = {
     "morning-copilot": "Forge/odin/ops/scripts/morning_copilot_aggregator.py",
-    "mnemosyne-dreaming": "Forge/odin/mnemosyne/scripts/mnemosyne_consolidate_daemon.py",
-    "mnemosyne-associative": "Forge/odin/mnemosyne/scripts/mnemosyne_associative.py",
-    "mnemosyne-hygiene-audit": "Forge/odin/mnemosyne/scripts/mnemosyne_temporal_hygiene.py",
     "mimir-code": "Forge/odin/ops/scripts/mimir_code_graph.py",
     "forseti-visual-gatekeeper": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forseti_visual_gatekeeper.py",
     "publish-pwa-visual-review": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/publish_pwa_visual_review.py",
@@ -239,6 +236,13 @@ class TestHostProvisioning(unittest.TestCase):
             self.root_dir / "etc" / "systemd" / "system" / "agy-background-kanban.timer",
             ctx.effective_central_bin_dir / "agy-background-kanban",
             ctx.effective_user_local_bin / "agy-background-kanban",
+            self.root_dir / "etc" / "systemd" / "system" / "mnemosyne-dreaming.service",
+            self.root_dir / "etc" / "systemd" / "system" / "mnemosyne-dreaming.timer",
+            ctx.effective_central_bin_dir / "mnemosyne",
+            ctx.effective_user_local_bin / "mnemosyne",
+            ctx.effective_user_local_bin / "mnemosyne-dreaming",
+            ctx.effective_user_local_bin / "mnemosyne-associative",
+            ctx.effective_user_local_bin / "mnemosyne-hygiene-audit",
         ]
         disable_seen_while_present: list[str] = []
 
@@ -295,6 +299,8 @@ class TestHostProvisioning(unittest.TestCase):
                 "agy-background-kanban.timer",
                 "agy-background-kanban.path",
                 "agy-background-kanban.service",
+                "mnemosyne-dreaming.timer",
+                "mnemosyne-dreaming.service",
             ],
         )
         gaia_manifest = load_manifest("gaia")
@@ -303,14 +309,38 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertFalse(any("agy-background-kanban" in c.bin_name for c in gaia_manifest.central_clis))
         self.assertFalse(any("agy-background-kanban" in a.dest for a in gaia_manifest.assets))
         self.assertFalse(any("agy-background-kanban" in u for u in gaia_manifest.systemd.enable_now))
+        self.assertFalse(any(c.bin_name == "mnemosyne" for c in gaia_manifest.central_clis))
+        self.assertFalse(any("mnemosyne-dreaming" in a.dest for a in gaia_manifest.assets))
+        self.assertFalse(any("mnemosyne-dreaming" in u for u in gaia_manifest.systemd.enable_now))
+        self.assertIn("/etc/systemd/system/mnemosyne-dreaming.service", gaia_manifest.remove_paths)
+        self.assertIn("/etc/systemd/system/mnemosyne-dreaming.timer", gaia_manifest.remove_paths)
+        self.assertIn("/usr/local/bin/mnemosyne", gaia_manifest.remove_paths)
+        self.assertIn("{user_local_bin}/mnemosyne", gaia_manifest.remove_paths)
+        self.assertIn("{user_local_bin}/mnemosyne-dreaming", gaia_manifest.remove_paths)
+        self.assertIn("{user_local_bin}/mnemosyne-associative", gaia_manifest.remove_paths)
+        self.assertIn("{user_local_bin}/mnemosyne-hygiene-audit", gaia_manifest.remove_paths)
+        self.assertEqual(gaia_manifest.path_modes, ())
+        self.assertNotIn("/opt/odin/mnemosyne", [rc.path for rc in gaia_manifest.recursive_chmods])
         self.assertEqual(
             gaia_manifest.systemd.disable_now,
             (
                 "agy-background-kanban.timer",
                 "agy-background-kanban.path",
                 "agy-background-kanban.service",
+                "mnemosyne-dreaming.timer",
+                "mnemosyne-dreaming.service",
             ),
         )
+        self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "mnemosyne.sh").exists())
+        self.assertFalse((REPO_ROOT / "hosts" / "systemd" / "mnemosyne-dreaming.service").exists())
+        self.assertFalse((REPO_ROOT / "hosts" / "systemd" / "mnemosyne-dreaming.timer").exists())
+        self.assertFalse((REPO_ROOT / "tests" / "test_mnemosyne_wrapper.py").exists())
+        agy_hub_text = (REPO_ROOT / "hosts" / "systemd" / "agy-hub.service").read_text(encoding="utf-8")
+        self.assertNotIn("/opt/odin/hermes", agy_hub_text)
+        self.assertIn("--add-dir=/opt/atlas/vault", agy_hub_text)
+        inbox_svc_text = (REPO_ROOT / "hosts" / "systemd" / "odin-inbox-synthesis.service").read_text(encoding="utf-8")
+        self.assertIn("WorkingDirectory=/opt/atlas/vault", inbox_svc_text)
+        self.assertIn("Environment=PATH=/home/raymund/.local/bin:/usr/local/bin:/usr/bin:/bin", inbox_svc_text)
         self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "prune-network-endpoints.sh").exists())
         self.assertFalse((REPO_ROOT / "network" / "prune_network_endpoints.py").exists())
         self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "agy-background-kanban.sh").exists())
@@ -328,10 +358,9 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertTrue((self.root_dir / "opt" / "apollo-core" / "jellystat-db").is_dir())
         self.assertTrue((self.root_dir / "opt" / "cerberus" / "postgres").is_dir())
 
-        self.assertEqual(stat.S_IMODE(hermes_dir.stat().st_mode), 0o755)
-        self.assertEqual(stat.S_IMODE(sock.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE((self.root_dir / "opt" / "odin" / "mnemosyne").stat().st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(hermes_dir.stat().st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(sock.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(lock.stat().st_mode), 0o644)
         self.assertTrue(bool(stat.S_IMODE((ctx.effective_vault_path / "second-brain").stat().st_mode) & stat.S_IWOTH))
 
         chown_calls = [cmd for cmd, _, _ in runner.calls if cmd[0] == "chown"]
@@ -355,7 +384,7 @@ class TestHostProvisioning(unittest.TestCase):
             self.assertTrue(installed.is_file(), f"Missing {script_name}")
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
 
-        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "mnemosyne-dreaming-run", "odin-ops-run", "qmd"):
+        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne-dreaming-run", "odin-ops-run", "odin-inbox-synthesis", "qmd"):
             central = ctx.effective_central_bin_dir / cli_name
             link = ctx.effective_user_local_bin / cli_name
             self.assertTrue(central.is_file())
@@ -375,14 +404,16 @@ class TestHostProvisioning(unittest.TestCase):
 
         for unit_name in (
             "agy-hub.service",
-            "mnemosyne-dreaming.service",
-            "mnemosyne-dreaming.timer",
             "odin-executive-briefing.service",
             "odin-executive-briefing.timer",
             "odin-daily-briefing.service",
             "odin-daily-briefing.timer",
             "odin-topic-watch.service",
             "odin-topic-watch.timer",
+            "odin-backlog-triage.service",
+            "odin-backlog-triage.timer",
+            "odin-inbox-synthesis.service",
+            "odin-inbox-synthesis.timer",
             "qmd-update.service",
             "qmd-update.timer",
         ):
@@ -419,14 +450,21 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertIn(("systemctl", "disable", "--now", "agy-background-kanban.timer"), systemctl_calls)
         self.assertIn(("systemctl", "disable", "--now", "agy-background-kanban.path"), systemctl_calls)
         self.assertIn(("systemctl", "disable", "--now", "agy-background-kanban.service"), systemctl_calls)
-        self.assertIn(("systemctl", "enable", "--now", "mnemosyne-dreaming.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "disable", "--now", "mnemosyne-dreaming.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "disable", "--now", "mnemosyne-dreaming.service"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "odin-executive-briefing.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "odin-daily-briefing.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "odin-topic-watch.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "odin-backlog-triage.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "odin-inbox-synthesis.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "qmd-update.timer"), systemctl_calls)
         self.assertIn(("systemctl", "daemon-reload"), systemctl_calls)
         self.assertLess(
             systemctl_calls.index(("systemctl", "disable", "--now", "agy-background-kanban.service")),
+            systemctl_calls.index(("systemctl", "daemon-reload")),
+        )
+        self.assertLess(
+            systemctl_calls.index(("systemctl", "disable", "--now", "mnemosyne-dreaming.service")),
             systemctl_calls.index(("systemctl", "daemon-reload")),
         )
         self.assertIn(("systemctl", "enable", "--now", "gaia-cleanup.timer"), systemctl_calls)

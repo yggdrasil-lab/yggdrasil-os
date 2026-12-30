@@ -154,15 +154,29 @@ class LocalOrRemoteAssetFetcher:
             return local.read_bytes()
         clean_rel = _normalize_rel_path(rel_path)
         url = f"{self.raw_base.rstrip('/')}/{clean_rel}"
-        request = Request(url, headers={"User-Agent": self.user_agent})
-        try:
-            with urlopen(request, timeout=self.timeout_seconds) as response:
-                status = getattr(response, "status", 200)
-                if status is not None and not (200 <= status < 300):
-                    raise AssetFetchError(f"HTTP {status} fetching {url}")
-                return response.read()
-        except (HTTPError, URLError, OSError) as exc:
-            raise AssetFetchError(f"Failed to fetch {url}: {exc}") from exc
+        return fetch_url_bytes(
+            url,
+            timeout_seconds=self.timeout_seconds,
+            user_agent=self.user_agent,
+        )
+
+
+def fetch_url_bytes(
+    url: str,
+    *,
+    timeout_seconds: float = 30.0,
+    user_agent: str = "Yggdrasil-OS-Provisioner/1.0",
+) -> bytes:
+    """Fetch raw bytes from an HTTP(S) URL; fail loud on non-2xx or network error."""
+    request = Request(url, headers={"User-Agent": user_agent})
+    try:
+        with urlopen(request, timeout=timeout_seconds) as response:
+            status = getattr(response, "status", 200)
+            if status is not None and not (200 <= status < 300):
+                raise AssetFetchError(f"HTTP {status} fetching {url}")
+            return response.read()
+    except (HTTPError, URLError, OSError) as exc:
+        raise AssetFetchError(f"Failed to fetch {url}: {exc}") from exc
 
 
 def _normalize_rel_path(rel_path: str) -> str:

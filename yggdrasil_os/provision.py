@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import getpass
 import grp
+import hashlib
+import hmac
+import io
 import os
 import pwd
 import shutil
 import stat
+import tarfile
+import tempfile
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Mapping
+from pathlib import Path, PurePosixPath
+from typing import Callable, Mapping
+from urllib.parse import urlparse
 
 from yggdrasil_os.manifest import (
     AssetInstallSpec,
@@ -20,9 +26,10 @@ from yggdrasil_os.manifest import (
     PathModeSpec,
     PostCommandSpec,
     RecursiveChmodSpec,
+    ReleaseBinarySpec,
     load_manifest,
 )
-from yggdrasil_os.ports import AssetFetcher, CommandRunner
+from yggdrasil_os.ports import AssetFetcher, CommandRunner, fetch_url_bytes
 
 DEFAULT_RAW_BASE = "https://raw.githubusercontent.com/yggdrasil-lab/yggdrasil-os/main"
 
@@ -70,6 +77,7 @@ class ProvisionContext:
     cleanup_bin_path: Path | None = None
     cleanup_systemd_dir: Path | None = None
     euid: int | None = None
+    dry_run: bool = False
 
     @classmethod
     def from_env(
@@ -79,6 +87,7 @@ class ProvisionContext:
         repo_root: Path | None = None,
         root_dir: Path = Path("/"),
         euid: int | None = None,
+        dry_run: bool = False,
     ) -> ProvisionContext:
         """Build ProvisionContext from environment variables and defaults."""
         env = os.environ if environ is None else environ
@@ -98,6 +107,7 @@ class ProvisionContext:
             cleanup_bin_path=_optional_path(env.get("GAIA_CLEANUP_BIN_PATH")),
             cleanup_systemd_dir=_optional_path(env.get("GAIA_SYSTEMD_DIR")),
             euid=euid,
+            dry_run=dry_run,
         )
 
     @property
@@ -183,9 +193,14 @@ def provision_host(
     fetcher: AssetFetcher,
     *,
     manifest: HostManifest | None = None,
+    url_fetcher: Callable[[str], bytes] | None = None,
 ) -> None:
     """Provision directories, permissions, CLIs, symlinks, and units for host."""
     spec = load_manifest(host) if manifest is None else manifest
+    if ctx.dry_run:
+        print(f"[dry-run] Would provision host {spec.host!r} (no mutations applied).")
+        _install_release_binaries(spec.release_binaries, ctx, runner, url_fetcher=url_fetcher)
+        return
     _run_pre_scripts(spec.pre_scripts, runner, fetcher)
     _disable_systemd_units(spec.systemd.disable_now, runner)
     _remove_paths(spec.remove_paths, ctx)
@@ -198,6 +213,7 @@ def provision_host(
     _apply_git_global_config(spec.git_global_config, ctx, runner)
     _install_assets(spec.assets, ctx, fetcher)
     _install_central_clis(spec.central_clis, ctx, runner, fetcher)
+    _install_release_binaries(spec.release_binaries, ctx, runner, url_fetcher=url_fetcher)
     _run_post_commands(spec.post_commands, ctx, runner)
     _enable_manifest_systemd(spec, runner)
     if spec.install_cleanup_timer:
@@ -454,6 +470,155 @@ def _install_central_clis(
         link_path = user_local_bin / cli.bin_name
         _force_symlink(target_bin, link_path)
         runner.run(["chown", "-h", owner, str(link_path)], check=False)
+
+
+def _install_release_binaries(
+    binaries: tuple[ReleaseBinarySpec, ...],
+    ctx: ProvisionContext,
+    runner: CommandRunner,
+    *,
+    url_fetcher: Callable[[str], bytes] | None = None,
+) -> None:
+    if not binaries:
+        return
+    fetch = fetch_url_bytes if url_fetcher is None else url_fetcher
+    for spec in binaries:
+        dest = ctx.resolve_manifest_path(spec.dest)
+        link_path = ctx.effective_user_local_bin / spec.link_name
+        if ctx.dry_run:
+            _log_release_binary_dry_run(spec, dest, link_path)
+            continue
+        _install_single_release_binary(spec, dest, link_path, ctx, runner, fetch)
+
+
+def _log_release_binary_dry_run(spec: ReleaseBinarySpec, dest: Path, link_path: Path) -> None:
+    if _is_release_binary_current(spec, dest):
+        print(f"[dry-run] Skipping release binary {spec.name} ({spec.version}): already installed at {dest}")
+        return
+    print(
+        f"[dry-run] Would download {spec.archive_url}, verify SHA-256 via {spec.checksums_url}, "
+        f"install {spec.archive_member} to {dest} ({oct(spec.mode)}), and symlink {link_path} -> {dest}"
+    )
+
+
+def _install_single_release_binary(
+    spec: ReleaseBinarySpec,
+    dest: Path,
+    link_path: Path,
+    ctx: ProvisionContext,
+    runner: CommandRunner,
+    fetch: Callable[[str], bytes],
+) -> None:
+    if _is_release_binary_current(spec, dest):
+        print(f"Skipping release binary {spec.name} ({spec.version}): already installed at {dest}")
+    else:
+        archive_filename = PurePosixPath(urlparse(spec.archive_url).path).name
+        checksums_text = fetch(spec.checksums_url).decode("utf-8")
+        archive_bytes = fetch(spec.archive_url)
+        _verify_archive_sha256(archive_bytes, archive_filename, checksums_text, spec.checksums_url)
+        binary_bytes = _extract_safe_tar_member(archive_bytes, spec.archive_member)
+        _write_file_atomic(dest, binary_bytes, spec.mode)
+        _write_file_atomic(_release_version_marker(dest), f"{spec.version}\n".encode("utf-8"), 0o644)
+    _ensure_user_local_bin(ctx, runner)
+    owner = f"{ctx.effective_target_user}:{ctx.effective_target_group}"
+    _force_symlink(dest, link_path)
+    runner.run(["chown", "-h", owner, str(link_path)], check=False)
+
+
+def _release_version_marker(dest: Path) -> Path:
+    return dest.with_name(f".{dest.name}.version")
+
+
+def _is_release_binary_current(spec: ReleaseBinarySpec, dest: Path) -> bool:
+    marker = _release_version_marker(dest)
+    if not dest.is_file() or not marker.is_file():
+        return False
+    if stat.S_IMODE(dest.stat().st_mode) != spec.mode:
+        return False
+    try:
+        return marker.read_text(encoding="utf-8").strip() == spec.version
+    except OSError:
+        return False
+
+
+def _parse_sha256sums(checksums_text: str, source_url: str) -> dict[str, str]:
+    checksums: dict[str, str] = {}
+    for line_no, raw_line in enumerate(checksums_text.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(None, 1)
+        if len(parts) != 2:
+            raise ValueError(f"Malformed SHA-256 checksum line {line_no} in {source_url}: {raw_line!r}")
+        digest = parts[0].lower()
+        if len(digest) != 64 or not all(ch in "0123456789abcdef" for ch in digest):
+            raise ValueError(f"Invalid SHA-256 digest on line {line_no} in {source_url}: {parts[0]!r}")
+        filename = parts[1].strip().lstrip("*")
+        if filename.startswith("./"):
+            filename = filename[2:]
+        if filename in checksums and checksums[filename] != digest:
+            raise ValueError(f"Conflicting SHA-256 entries for {filename!r} in {source_url}")
+        checksums[filename] = digest
+    return checksums
+
+
+def _verify_archive_sha256(
+    archive_bytes: bytes,
+    archive_filename: str,
+    checksums_text: str,
+    checksums_url: str,
+) -> None:
+    checksums = _parse_sha256sums(checksums_text, checksums_url)
+    expected = checksums.get(archive_filename)
+    if expected is None:
+        raise ValueError(f"Missing SHA-256 checksum entry for {archive_filename!r} in {checksums_url}")
+    actual = hashlib.sha256(archive_bytes).hexdigest()
+    if not hmac.compare_digest(actual, expected):
+        raise ValueError(f"SHA-256 mismatch for {archive_filename!r}: expected {expected}, got {actual}")
+
+
+def _validate_tar_member(member: tarfile.TarInfo) -> str:
+    if "\x00" in member.name or "\\" in member.name:
+        raise ValueError(f"Unsafe tar member path: {member.name!r}")
+    if member.issym() or member.islnk() or member.isdev():
+        raise ValueError(f"Disallowed tar member type for {member.name!r}")
+    path = PurePosixPath(member.name)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"Unsafe tar member path: {member.name!r}")
+    return path.as_posix()
+
+
+def _extract_safe_tar_member(archive_bytes: bytes, target_member: str) -> bytes:
+    matched: tarfile.TarInfo | None = None
+    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:*") as tar:
+        for member in tar.getmembers():
+            normalized = _validate_tar_member(member)
+            if normalized == target_member:
+                matched = member
+        if matched is None:
+            raise ValueError(f"Release archive does not contain member {target_member!r}")
+        if not matched.isfile():
+            raise ValueError(f"Release archive member {target_member!r} is not a regular file")
+        extracted = tar.extractfile(matched)
+        if extracted is None:
+            raise ValueError(f"Failed to read release archive member {target_member!r}")
+        return extracted.read()
+
+
+def _write_file_atomic(dest: Path, payload: bytes, mode: int) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.tmp.")
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, dest)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
 
 
 def _ensure_user_local_bin(ctx: ProvisionContext, runner: CommandRunner) -> Path:

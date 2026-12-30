@@ -115,6 +115,18 @@
     {"src": "hosts/scripts/mnemosyne-dreaming-run.sh", "bin_name": "mnemosyne-dreaming-run"},
     {"src": "hosts/scripts/odin-ops-run.sh", "bin_name": "odin-ops-run"}
   ],
+  "release_binaries": [
+    {
+      "name": "evaluate",
+      "version": "v0.4.15",
+      "archive_url": "https://github.com/itsmostafa/system-one-connector/releases/download/v0.4.15/evaluate-linux-amd64.tar.gz",
+      "checksums_url": "https://github.com/itsmostafa/system-one-connector/releases/download/v0.4.15/SHA256SUMS.txt",
+      "archive_member": "evaluate",
+      "dest": "/usr/local/bin/evaluate",
+      "link_name": "evaluate",
+      "mode": "0755"
+    }
+  ],
   "turnkey_symlinks": [
     {"target": "{vault_path}/Forge/odin/ops/scripts/morning_copilot_aggregator.py", "link_name": "morning-copilot"},
     {"target": "{vault_path}/Forge/odin/mnemosyne/scripts/mnemosyne_consolidate_daemon.py", "link_name": "mnemosyne-dreaming"},

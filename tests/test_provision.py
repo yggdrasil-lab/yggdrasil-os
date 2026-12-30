@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -28,14 +29,19 @@ from yggdrasil_os import (  # noqa: E402
     AssetFetchError,
     CommandResult,
     LocalOrRemoteAssetFetcher,
+    ManifestError,
     ProvisionContext,
+    ReleaseBinarySpec,
     WAIT_FOR_NETWORK_CONF,
+    fetch_url_bytes,
     fix_docker_dns_boot,
     install_cleanup_timer,
     install_startup_service,
     load_manifest,
     provision_host,
 )
+from yggdrasil_os.cli import main as cli_main  # noqa: E402
+from yggdrasil_os.manifest import HostManifest, SystemdSpec, load_manifest_file  # noqa: E402
 
 SHIM_SCRIPTS = (
     REPO_ROOT / "hosts" / "setup_gaia.sh",
@@ -123,6 +129,77 @@ def _write_executable(path: Path, content: str) -> None:
     path.chmod(0o755)
 
 
+def _build_tar_gz(
+    entries: Sequence[tuple[str, bytes | str, str]],
+) -> bytes:
+    """Build an in-memory tar.gz archive from (name, payload, kind) tuples."""
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, payload, kind in entries:
+            info = tarfile.TarInfo(name=name)
+            if kind == "file":
+                data = payload if isinstance(payload, bytes) else payload.encode("utf-8")
+                info.size = len(data)
+                info.mode = 0o755
+                tar.addfile(info, io.BytesIO(data))
+            elif kind == "dir":
+                info.type = tarfile.DIRTYPE
+                info.mode = 0o755
+                tar.addfile(info)
+            elif kind == "symlink":
+                info.type = tarfile.SYMTYPE
+                info.linkname = payload if isinstance(payload, str) else payload.decode("utf-8")
+                tar.addfile(info)
+            elif kind == "hardlink":
+                info.type = tarfile.LNKTYPE
+                info.linkname = payload if isinstance(payload, str) else payload.decode("utf-8")
+                tar.addfile(info)
+    return buf.getvalue()
+
+
+def _make_fake_release_fetcher(
+    archive_url: str,
+    checksums_url: str,
+    archive_bytes: bytes,
+    checksums_text: str,
+    requested_urls: list[str] | None = None,
+):
+    responses = {
+        archive_url: archive_bytes,
+        checksums_url: checksums_text.encode("utf-8"),
+    }
+
+    def _fetch(url: str) -> bytes:
+        if requested_urls is not None:
+            requested_urls.append(url)
+        if url not in responses:
+            raise AssetFetchError(f"Unexpected URL requested in test: {url}")
+        return responses[url]
+
+    return _fetch
+
+
+EVALUATE_ARCHIVE_URL = (
+    "https://github.com/itsmostafa/system-one-connector/releases/download/v0.4.15/evaluate-linux-amd64.tar.gz"
+)
+EVALUATE_CHECKSUMS_URL = (
+    "https://github.com/itsmostafa/system-one-connector/releases/download/v0.4.15/SHA256SUMS.txt"
+)
+
+
+def _gaia_release_fetcher(requested_urls: list[str] | None = None):
+    archive = _build_tar_gz([("evaluate", b"#!/bin/sh\necho v0.4.15\n", "file")])
+    digest = hashlib.sha256(archive).hexdigest()
+    checksums = f"{digest}  evaluate-linux-amd64.tar.gz\n"
+    return _make_fake_release_fetcher(
+        EVALUATE_ARCHIVE_URL,
+        EVALUATE_CHECKSUMS_URL,
+        archive,
+        checksums,
+        requested_urls=requested_urls,
+    )
+
+
 class TestHostProvisioning(unittest.TestCase):
     def setUp(self) -> None:
         self.tmpdir = Path(tempfile.mkdtemp(prefix="test-yggdrasil-provision-"))
@@ -204,7 +281,7 @@ class TestHostProvisioning(unittest.TestCase):
         (vite_stale / "marker").write_text("x", encoding="utf-8")
 
         with contextlib.redirect_stdout(io.StringIO()):
-            provision_host("gaia", ctx, runner, self.fetcher)
+            provision_host("gaia", ctx, runner, self.fetcher, url_fetcher=_gaia_release_fetcher())
 
         self.assertFalse(deprecated.exists())
         self.assertFalse(stale_pruner.exists())
@@ -280,6 +357,16 @@ class TestHostProvisioning(unittest.TestCase):
             self.assertTrue(link.is_symlink())
             self.assertEqual(Path(os.readlink(link)), central)
 
+        eval_bin = ctx.effective_central_bin_dir / "evaluate"
+        eval_link = ctx.effective_user_local_bin / "evaluate"
+        eval_marker = ctx.effective_central_bin_dir / ".evaluate.version"
+        self.assertTrue(eval_bin.is_file())
+        self.assertEqual(stat.S_IMODE(eval_bin.stat().st_mode), 0o755)
+        self.assertEqual(eval_marker.read_text(encoding="utf-8").strip(), "v0.4.15")
+        self.assertTrue(eval_link.is_symlink())
+        self.assertEqual(Path(os.readlink(eval_link)), eval_bin)
+        self.assertIn(("chown", "-h", "tester:testgrp", str(eval_link)), chown_calls)
+
         for unit_name in (
             "agy-hub.service",
             "mnemosyne-dreaming.service",
@@ -344,7 +431,7 @@ class TestHostProvisioning(unittest.TestCase):
         ctx = self._gaia_ctx(sudo_user="root")
         runner = FakeCommandRunner()
         with contextlib.redirect_stdout(io.StringIO()):
-            provision_host("gaia", ctx, runner, self.fetcher)
+            provision_host("gaia", ctx, runner, self.fetcher, url_fetcher=_gaia_release_fetcher())
 
         self.assertFalse((self.root_dir / "usr" / "local" / "bin" / "agy").exists())
         self.assertFalse(any(cmd[0] == "sudo" for cmd, _, _ in runner.calls))
@@ -356,7 +443,7 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertFalse(docker_dir.exists())
 
         with contextlib.redirect_stdout(io.StringIO()):
-            provision_host("gaia", ctx, runner, self.fetcher)
+            provision_host("gaia", ctx, runner, self.fetcher, url_fetcher=_gaia_release_fetcher())
 
         daemon_json = docker_dir / "daemon.json"
         self.assertTrue(daemon_json.is_file())
@@ -715,6 +802,259 @@ class TestZeroCloneShims(unittest.TestCase):
             self.assertEqual(entry["argv"], ["-m", "yggdrasil_os", "provision", "gaia"])
             self.assertTrue(entry["pythonpath"].startswith(str(self.archive_tmp_parent)))
             self.assertEqual(list(self.archive_tmp_parent.iterdir()), [])
+
+
+class TestReleaseBinaryProvisioning(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="test-yggdrasil-release-"))
+        self.root_dir = self.tmpdir / "root"
+        self.root_dir.mkdir()
+        self.fetcher = LocalOrRemoteAssetFetcher(
+            repo_root=REPO_ROOT,
+            raw_base="https://example.invalid/yggdrasil-os",
+        )
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _ctx(self, *, dry_run: bool = False) -> ProvisionContext:
+        return ProvisionContext(
+            repo_root=REPO_ROOT,
+            root_dir=self.root_dir,
+            raw_base="https://example.invalid/yggdrasil-os",
+            sudo_user="raymund",
+            target_user="raymund",
+            target_group="raymund",
+            user_local_bin=self.root_dir / "home" / "raymund" / ".local" / "bin",
+            central_bin_dir=self.root_dir / "usr" / "local" / "bin",
+            vault_path=self.root_dir / "opt" / "atlas" / "vault",
+            euid=0,
+            dry_run=dry_run,
+        )
+
+    def _manifest(self, *binaries: ReleaseBinarySpec) -> HostManifest:
+        return HostManifest(
+            host="test-release",
+            remove_paths=(),
+            pre_scripts=(),
+            directories=(),
+            recursive_chowns=(),
+            non_recursive_chowns=(),
+            recursive_chmods=(),
+            path_modes=(),
+            assets=(),
+            central_clis=(),
+            turnkey_symlinks=(),
+            conditional_symlinks=(),
+            git_global_config=(),
+            post_commands=(),
+            systemd=SystemdSpec(enable=(), enable_now=()),
+            install_cleanup_timer=False,
+            vault_sweeps=False,
+            release_binaries=tuple(binaries),
+        )
+
+    def _evaluate_spec(self) -> ReleaseBinarySpec:
+        return ReleaseBinarySpec(
+            name="evaluate",
+            version="v0.4.15",
+            archive_url=EVALUATE_ARCHIVE_URL,
+            checksums_url=EVALUATE_CHECKSUMS_URL,
+            archive_member="evaluate",
+            dest="/usr/local/bin/evaluate",
+            link_name="evaluate",
+            mode=0o755,
+        )
+
+    def _write_manifest(self, release_binaries: list[dict[str, object]]) -> Path:
+        manifest_path = self.tmpdir / "manifest.json"
+        manifest_path.write_text(
+            json.dumps({"host": "test-release", "release_binaries": release_binaries}),
+            encoding="utf-8",
+        )
+        return manifest_path
+
+    def _base_entry(self) -> dict[str, object]:
+        return {
+            "name": "evaluate",
+            "version": "v0.4.15",
+            "archive_url": EVALUATE_ARCHIVE_URL,
+            "checksums_url": EVALUATE_CHECKSUMS_URL,
+            "archive_member": "evaluate",
+            "dest": "/usr/local/bin/evaluate",
+            "link_name": "evaluate",
+            "mode": "0755",
+        }
+
+    def test_gaia_manifest_declares_pinned_evaluate_binary(self) -> None:
+        manifest = load_manifest("gaia")
+        self.assertEqual(len(manifest.release_binaries), 1)
+        spec = manifest.release_binaries[0]
+        self.assertEqual(spec.name, "evaluate")
+        self.assertEqual(spec.version, "v0.4.15")
+        self.assertEqual(spec.archive_url, EVALUATE_ARCHIVE_URL)
+        self.assertEqual(spec.checksums_url, EVALUATE_CHECKSUMS_URL)
+        self.assertEqual(spec.archive_member, "evaluate")
+        self.assertEqual(spec.dest, "/usr/local/bin/evaluate")
+        self.assertEqual(spec.link_name, "evaluate")
+        self.assertEqual(spec.mode, 0o755)
+
+    def test_manifest_validation_rejects_invalid_release_binaries(self) -> None:
+        cases: list[tuple[str, list[dict[str, object]]]] = [
+            ("missing_version", [{k: v for k, v in self._base_entry().items() if k != "version"}]),
+            ("http_archive_url", [{**self._base_entry(), "archive_url": "http://example.invalid/a.tar.gz"}]),
+            ("http_checksums_url", [{**self._base_entry(), "checksums_url": "http://example.invalid/SHA256SUMS.txt"}]),
+            ("archive_url_no_filename", [{**self._base_entry(), "archive_url": "https://example.invalid/"}]),
+            ("traversal_member", [{**self._base_entry(), "archive_member": "../evaluate"}]),
+            ("absolute_member", [{**self._base_entry(), "archive_member": "/usr/bin/evaluate"}]),
+            ("duplicate_name", [self._base_entry(), {**self._base_entry(), "link_name": "eval2"}]),
+            ("duplicate_link", [self._base_entry(), {**self._base_entry(), "name": "eval2"}]),
+        ]
+        for label, payload in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(ManifestError):
+                    load_manifest_file(self._write_manifest(payload))
+
+    def test_dry_run_skips_network_disk_and_commands(self) -> None:
+        requested: list[str] = []
+        runner = FakeCommandRunner()
+        ctx = self._ctx(dry_run=True)
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            provision_host(
+                "test-release",
+                ctx,
+                runner,
+                self.fetcher,
+                manifest=self._manifest(self._evaluate_spec()),
+                url_fetcher=_gaia_release_fetcher(requested_urls=requested),
+            )
+        self.assertEqual(requested, [])
+        self.assertEqual(runner.calls, [])
+        self.assertEqual(list(self.root_dir.iterdir()), [])
+        self.assertIn("[dry-run] Would download", stdout.getvalue())
+        self.assertIn(EVALUATE_ARCHIVE_URL, stdout.getvalue())
+
+    def test_cli_provision_dry_run_exits_zero_without_side_effects(self) -> None:
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            rc = cli_main(["provision", "gaia", "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertIn("[dry-run] Would provision host 'gaia'", stdout.getvalue())
+        self.assertIn("evaluate", stdout.getvalue())
+
+    def test_install_verifies_sha256_extracts_atomically_and_skips_idempotently(self) -> None:
+        requested: list[str] = []
+        runner = FakeCommandRunner()
+        ctx = self._ctx()
+        manifest = self._manifest(self._evaluate_spec())
+        url_fetcher = _gaia_release_fetcher(requested_urls=requested)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            provision_host("test-release", ctx, runner, self.fetcher, manifest=manifest, url_fetcher=url_fetcher)
+
+        dest = self.root_dir / "usr" / "local" / "bin" / "evaluate"
+        marker = self.root_dir / "usr" / "local" / "bin" / ".evaluate.version"
+        link = ctx.effective_user_local_bin / "evaluate"
+        self.assertEqual(requested, [EVALUATE_CHECKSUMS_URL, EVALUATE_ARCHIVE_URL])
+        self.assertEqual(dest.read_bytes(), b"#!/bin/sh\necho v0.4.15\n")
+        self.assertEqual(stat.S_IMODE(dest.stat().st_mode), 0o755)
+        self.assertEqual(marker.read_text(encoding="utf-8").strip(), "v0.4.15")
+        self.assertEqual(Path(os.readlink(link)), dest)
+        self.assertIn(("chown", "-h", "raymund:raymund", str(link)), [c for c, _, _ in runner.calls])
+
+        # Second run with missing symlink skips network completely and restores symlink
+        requested.clear()
+        link.unlink()
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout):
+            provision_host("test-release", ctx, runner, self.fetcher, manifest=manifest, url_fetcher=url_fetcher)
+        self.assertEqual(requested, [])
+        self.assertIn("Skipping release binary evaluate (v0.4.15)", stdout.getvalue())
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(Path(os.readlink(link)), dest)
+
+    def test_checksum_mismatch_missing_and_malformed_fail_loud(self) -> None:
+        archive = _build_tar_gz([("evaluate", b"binary", "file")])
+        good_digest = hashlib.sha256(archive).hexdigest()
+        bad_digest = "0" * 64
+        cases = [
+            ("mismatch", f"{bad_digest}  evaluate-linux-amd64.tar.gz\n", "SHA-256 mismatch"),
+            ("missing_entry", f"{good_digest}  other-file.tar.gz\n", "Missing SHA-256 checksum entry"),
+            ("malformed_line", "not-a-valid-checksum-line\n", "Malformed SHA-256 checksum line"),
+            ("invalid_digest", "zzzz  evaluate-linux-amd64.tar.gz\n", "Invalid SHA-256 digest"),
+            (
+                "conflicting_duplicate",
+                f"{good_digest}  evaluate-linux-amd64.tar.gz\n{bad_digest}  evaluate-linux-amd64.tar.gz\n",
+                "Conflicting SHA-256 entries",
+            ),
+        ]
+        for label, checksums_text, expected_err in cases:
+            with self.subTest(case=label):
+                url_fetcher = _make_fake_release_fetcher(
+                    EVALUATE_ARCHIVE_URL,
+                    EVALUATE_CHECKSUMS_URL,
+                    archive,
+                    checksums_text,
+                )
+                with self.assertRaisesRegex(ValueError, expected_err):
+                    provision_host(
+                        "test-release",
+                        self._ctx(),
+                        FakeCommandRunner(),
+                        self.fetcher,
+                        manifest=self._manifest(self._evaluate_spec()),
+                        url_fetcher=url_fetcher,
+                    )
+                self.assertFalse((self.root_dir / "usr" / "local" / "bin" / "evaluate").exists())
+
+    def test_unsafe_tar_members_and_missing_target_fail_loud(self) -> None:
+        bad_archives: list[tuple[str, Sequence[tuple[str, bytes | str, str]], str]] = [
+            ("dotdot", [("../evil", b"x", "file"), ("evaluate", b"ok", "file")], "Unsafe tar member path"),
+            ("absolute", [("/etc/evil", b"x", "file"), ("evaluate", b"ok", "file")], "Unsafe tar member path"),
+            ("backslash", [("dir\\evil", b"x", "file"), ("evaluate", b"ok", "file")], "Unsafe tar member path"),
+            ("symlink", [("evaluate", b"ok", "file"), ("link", "/etc/passwd", "symlink")], "Disallowed tar member type"),
+            ("hardlink", [("evaluate", b"ok", "file"), ("link", "evaluate", "hardlink")], "Disallowed tar member type"),
+            ("missing_member", [("LICENSE", b"MIT", "file")], "does not contain member"),
+            ("dir_member", [("evaluate", b"", "dir")], "not a regular file"),
+        ]
+        for label, entries, expected_err in bad_archives:
+            with self.subTest(case=label):
+                archive = _build_tar_gz(entries)
+                digest = hashlib.sha256(archive).hexdigest()
+                checksums = f"{digest}  evaluate-linux-amd64.tar.gz\n"
+                url_fetcher = _make_fake_release_fetcher(
+                    EVALUATE_ARCHIVE_URL,
+                    EVALUATE_CHECKSUMS_URL,
+                    archive,
+                    checksums,
+                )
+                with self.assertRaisesRegex(ValueError, expected_err):
+                    provision_host(
+                        "test-release",
+                        self._ctx(),
+                        FakeCommandRunner(),
+                        self.fetcher,
+                        manifest=self._manifest(self._evaluate_spec()),
+                        url_fetcher=url_fetcher,
+                    )
+                self.assertFalse((self.root_dir / "usr" / "local" / "bin" / "evaluate").exists())
+
+    def test_fetch_url_bytes_http_success_and_404(self) -> None:
+        serve_dir = self.tmpdir / "http_release"
+        serve_dir.mkdir()
+        (serve_dir / "SHA256SUMS.txt").write_bytes(b"abc123\n")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), partial(_QuietHandler, directory=str(serve_dir)))
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base = f"http://127.0.0.1:{server.server_address[1]}"
+            self.assertEqual(fetch_url_bytes(f"{base}/SHA256SUMS.txt"), b"abc123\n")
+            with self.assertRaises(AssetFetchError):
+                fetch_url_bytes(f"{base}/missing.txt")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

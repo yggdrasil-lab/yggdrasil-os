@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import pty
 import shutil
 import stat
 import subprocess
@@ -63,6 +64,7 @@ EXPECTED_TURNKEY_SYMLINKS = {
     "verify-forge-pr": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/verify_forge_pr.py",
     "forge-ship": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forge_ship.py",
     "forge-merge-verify": ".agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forge_merge_verify.py",
+    "kratos-workout": ".agents/plugins/court-of-odin/skills/workout/scripts/kratos_workout_cli.py",
     "romm-manage": ".agents/plugins/court-of-odin/skills/romm-ops/scripts/romm_manage.py",
     "safe-docker-run": ".agents/plugins/court-of-odin/skills/gaia-host-ops/scripts/safe_docker_run.py",
     "huginn-recon": ".agents/plugins/court-of-odin/skills/fleet/scripts/huginn_recon.py",
@@ -315,6 +317,9 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertFalse((REPO_ROOT / "yggdrasil_os" / "kanban").exists())
         self.assertTrue((self.root_dir / "opt" / "odin" / "hermes" / "triggers" / "antigravity").is_dir())
         self.assertTrue((self.root_dir / "opt" / "odin" / "ops" / "topic-watches").is_dir())
+        self.assertTrue((self.root_dir / "opt" / "odin" / "qmd").is_dir())
+        self.assertTrue((self.root_dir / "opt" / "odin" / "qmd" / "cache").is_dir())
+        self.assertTrue((self.root_dir / "opt" / "odin" / "qmd" / "config").is_dir())
         self.assertTrue((self.root_dir / "opt" / "kratos" / "data").is_dir())
         self.assertTrue((self.root_dir / "opt" / "eir" / "data").is_dir())
         self.assertTrue((self.root_dir / "opt" / "iris" / "data").is_dir())
@@ -331,6 +336,7 @@ class TestHostProvisioning(unittest.TestCase):
 
         chown_calls = [cmd for cmd, _, _ in runner.calls if cmd[0] == "chown"]
         self.assertIn(("chown", "1000:1000", str(self.root_dir / "opt" / "kratos")), chown_calls)
+        self.assertIn(("chown", "-R", "1000:1000", str(self.root_dir / "opt" / "odin" / "qmd")), chown_calls)
         self.assertIn(("chown", "1000:1000", str(self.root_dir / "opt" / "eir")), chown_calls)
         self.assertIn(("chown", "1000:1000", str(self.root_dir / "opt" / "iris")), chown_calls)
         self.assertIn(("chown", "1000:1000", str(self.root_dir / "opt" / "odysseus")), chown_calls)
@@ -349,7 +355,7 @@ class TestHostProvisioning(unittest.TestCase):
             self.assertTrue(installed.is_file(), f"Missing {script_name}")
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
 
-        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "mnemosyne-dreaming-run", "odin-ops-run"):
+        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne", "mnemosyne-dreaming-run", "odin-ops-run", "qmd"):
             central = ctx.effective_central_bin_dir / cli_name
             link = ctx.effective_user_local_bin / cli_name
             self.assertTrue(central.is_file())
@@ -377,6 +383,8 @@ class TestHostProvisioning(unittest.TestCase):
             "odin-daily-briefing.timer",
             "odin-topic-watch.service",
             "odin-topic-watch.timer",
+            "qmd-update.service",
+            "qmd-update.timer",
         ):
             unit_path = self.root_dir / "etc" / "systemd" / "system" / unit_name
             self.assertTrue(unit_path.is_file(), f"Missing {unit_name}")
@@ -389,7 +397,7 @@ class TestHostProvisioning(unittest.TestCase):
 
         self.assertEqual(
             os.readlink(ctx.effective_user_local_bin / "kratos-workout"),
-            "/opt/odin/hermes/skills/health/workout/scripts/kratos_workout_cli.py",
+            str(ctx.effective_vault_path / ".agents/plugins/court-of-odin/skills/workout/scripts/kratos_workout_cli.py"),
         )
         agy_link = self.root_dir / "usr" / "local" / "bin" / "agy"
         self.assertTrue(agy_link.is_symlink())
@@ -415,6 +423,7 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertIn(("systemctl", "enable", "--now", "odin-executive-briefing.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "odin-daily-briefing.timer"), systemctl_calls)
         self.assertIn(("systemctl", "enable", "--now", "odin-topic-watch.timer"), systemctl_calls)
+        self.assertIn(("systemctl", "enable", "--now", "qmd-update.timer"), systemctl_calls)
         self.assertIn(("systemctl", "daemon-reload"), systemctl_calls)
         self.assertLess(
             systemctl_calls.index(("systemctl", "disable", "--now", "agy-background-kanban.service")),
@@ -1055,6 +1064,157 @@ class TestReleaseBinaryProvisioning(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TestQmdWrapper(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="test-qmd-wrapper-"))
+        self.script = REPO_ROOT / "hosts" / "scripts" / "qmd.sh"
+        self.service = REPO_ROOT / "hosts" / "systemd" / "qmd-update.service"
+        self.timer = REPO_ROOT / "hosts" / "systemd" / "qmd-update.timer"
+        self.fake_docker = self.tmpdir / "fake-docker"
+        self.state_file = self.tmpdir / "state.json"
+        self.log_file = self.tmpdir / "calls.jsonl"
+        self._write_fake_docker()
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+
+    def _write_fake_docker(self) -> None:
+        self.fake_docker.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            "from pathlib import Path\n"
+            "log_file = Path(os.environ['FAKE_DOCKER_LOG'])\n"
+            "with log_file.open('a', encoding='utf-8') as fh:\n"
+            "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+            "cmd = sys.argv[1] if len(sys.argv) > 1 else ''\n"
+            "if cmd == 'ps':\n"
+            "    state = json.loads(Path(os.environ['FAKE_DOCKER_STATE']).read_text(encoding='utf-8'))\n"
+            "    idx = state['ps_calls']\n"
+            "    state['ps_calls'] = idx + 1\n"
+            "    Path(os.environ['FAKE_DOCKER_STATE']).write_text(json.dumps(state), encoding='utf-8')\n"
+            "    rows = state['ps_responses']\n"
+            "    entry = rows[idx] if idx < len(rows) else rows[-1]\n"
+            "    sys.stdout.write(entry.get('stdout', ''))\n"
+            "    sys.exit(entry.get('rc', 0))\n"
+            "if cmd == 'exec':\n"
+            "    sys.stdout.write('fake-qmd-ok\\n')\n"
+            "    sys.exit(0)\n"
+            "sys.exit(2)\n",
+            encoding="utf-8",
+        )
+        self.fake_docker.chmod(0o755)
+
+    def _env(self, ps_responses: list[dict[str, object]], retries: str = "2") -> dict[str, str]:
+        self.state_file.write_text(
+            json.dumps({"ps_calls": 0, "ps_responses": ps_responses}),
+            encoding="utf-8",
+        )
+        return {
+            "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
+            "HOME": str(self.tmpdir),
+            "DOCKER_BIN": str(self.fake_docker),
+            "FAKE_DOCKER_STATE": str(self.state_file),
+            "FAKE_DOCKER_LOG": str(self.log_file),
+            "QMD_WAIT_RETRIES": retries,
+            "QMD_WAIT_SLEEP": "0",
+        }
+
+    def _calls(self) -> list[list[str]]:
+        if not self.log_file.exists():
+            return []
+        return [json.loads(line) for line in self.log_file.read_text(encoding="utf-8").splitlines() if line]
+
+    def _run_with_pty(self, args: list[str], env: dict[str, str]) -> tuple[int, str, str]:
+        master_fd, slave_fd = pty.openpty()
+        try:
+            proc = subprocess.Popen(
+                [str(self.script), *args],
+                stdin=slave_fd,
+                stdout=slave_fd,
+                stderr=subprocess.PIPE,
+                env=env,
+                start_new_session=True,
+                close_fds=True,
+            )
+            os.close(slave_fd)
+            slave_fd = -1
+            chunks = bytearray()
+            while True:
+                try:
+                    data = os.read(master_fd, 4096)
+                except OSError:
+                    break
+                if not data:
+                    break
+                chunks.extend(data)
+            _, stderr = proc.communicate(timeout=10)
+        finally:
+            if slave_fd != -1:
+                os.close(slave_fd)
+            os.close(master_fd)
+        return proc.returncode, chunks.decode("utf-8", errors="replace"), stderr.decode("utf-8", errors="replace")
+
+    def test_script_executable_valid_bash_and_help_fast_path(self) -> None:
+        self.assertEqual(stat.S_IMODE(self.script.stat().st_mode) & 0o111, 0o111)
+        syntax = subprocess.run(["bash", "-n", str(self.script)], capture_output=True, text=True, check=False)
+        self.assertEqual(syntax.returncode, 0, syntax.stderr)
+        env = self._env([{"rc": 1, "stdout": ""}])
+        for args in ([], ["--help"]):
+            res = subprocess.run([str(self.script), *args], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("odin_qmd", res.stdout)
+        self.assertEqual(self._calls(), [])
+
+    def test_mcp_never_uses_tty_and_non_mcp_tty_uses_it(self) -> None:
+        env = self._env([{"rc": 0, "stdout": "cid-qmd-mcp\n"}])
+        rc, out, err = self._run_with_pty(["mcp"], env)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("fake-qmd-ok", out)
+        self.assertEqual(self._calls()[1], ["exec", "-i", "cid-qmd-mcp", "qmd", "mcp"])
+
+        self.log_file.unlink(missing_ok=True)
+        env = self._env([{"rc": 0, "stdout": "cid-qmd-tty\n"}])
+        rc, out, err = self._run_with_pty(["query", "notes"], env)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("fake-qmd-ok", out)
+        self.assertEqual(self._calls()[1], ["exec", "-it", "cid-qmd-tty", "qmd", "query", "notes"])
+
+    def test_non_tty_retries_and_missing_container_fails_loud(self) -> None:
+        env = self._env([{"rc": 0, "stdout": ""}, {"rc": 0, "stdout": "cid-qmd-ok\n"}])
+        res = subprocess.run([str(self.script), "update"], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(
+            self._calls()[-1],
+            ["exec", "-i", "cid-qmd-ok", "qmd", "update"],
+        )
+
+        self.log_file.unlink(missing_ok=True)
+        env = self._env([{"rc": 0, "stdout": ""}], retries="1")
+        fail = subprocess.run([str(self.script), "mcp"], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(fail.returncode, 1)
+        self.assertIn("odin_qmd", fail.stderr)
+        self.assertEqual(len(self._calls()), 2)
+
+    def test_qmd_systemd_units_match_contract(self) -> None:
+        service_text = self.service.read_text(encoding="utf-8")
+        timer_text = self.timer.read_text(encoding="utf-8")
+        for expected in (
+            "Type=oneshot",
+            "User=raymund",
+            "ExecStart=/bin/sh -c '/usr/local/bin/qmd update && /usr/local/bin/qmd embed'",
+            "After=docker.service",
+            "Wants=docker.service",
+        ):
+            self.assertIn(expected, service_text)
+        for expected in (
+            "OnCalendar=*-*-* 03:30:00",
+            "RandomizedDelaySec=5m",
+            "Persistent=true",
+            "WantedBy=timers.target",
+        ):
+            self.assertIn(expected, timer_text)
 
 
 if __name__ == "__main__":

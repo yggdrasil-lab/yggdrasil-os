@@ -7,7 +7,14 @@
     "/etc/systemd/system/agy-background-kanban.path",
     "/etc/systemd/system/agy-background-kanban.timer",
     "/usr/local/bin/agy-background-kanban",
-    "{user_local_bin}/agy-background-kanban"
+    "{user_local_bin}/agy-background-kanban",
+    "/etc/systemd/system/mnemosyne-dreaming.service",
+    "/etc/systemd/system/mnemosyne-dreaming.timer",
+    "/usr/local/bin/mnemosyne",
+    "{user_local_bin}/mnemosyne",
+    "{user_local_bin}/mnemosyne-dreaming",
+    "{user_local_bin}/mnemosyne-associative",
+    "{user_local_bin}/mnemosyne-hygiene-audit"
   ],
   "pre_scripts": [
     "hosts/install_prerequisites.sh",
@@ -79,14 +86,9 @@
     {"path": "/mnt/storage/registry", "owner": "1000:1000"}
   ],
   "recursive_chmods": [
-    {"path": "/opt/odin/mnemosyne", "mode": "0775"},
     {"path": "{vault_path}/second-brain", "mode": "o+w"}
   ],
-  "path_modes": [
-    {"path": "/opt/odin/hermes", "mode": "0755", "ignore_missing": true},
-    {"path": "/opt/odin/hermes/gateway.sock", "mode": "0600", "ignore_missing": true},
-    {"path": "/opt/odin/hermes/gateway.lock", "mode": "0600", "ignore_missing": true}
-  ],
+  "path_modes": [],
   "assets": [
     {"src": "deploy/deploy.sh", "dest": "/usr/local/bin/deploy.sh", "mode": "0755"},
     {"src": "deploy/ensure_secret.sh", "dest": "/usr/local/bin/ensure_secret.sh", "mode": "0755"},
@@ -103,23 +105,25 @@
     {"src": "hosts/scripts/tailscale-docker-mark.sh", "dest": "/usr/local/bin/tailscale-docker-mark.sh", "mode": "0755"},
     {"src": "hosts/systemd/tailscale-docker-mark.service", "dest": "/etc/systemd/system/tailscale-docker-mark.service", "mode": "0644"},
     {"src": "hosts/systemd/agy-hub.service", "dest": "/etc/systemd/system/agy-hub.service", "mode": "0644"},
-    {"src": "hosts/systemd/mnemosyne-dreaming.service", "dest": "/etc/systemd/system/mnemosyne-dreaming.service", "mode": "0644"},
-    {"src": "hosts/systemd/mnemosyne-dreaming.timer", "dest": "/etc/systemd/system/mnemosyne-dreaming.timer", "mode": "0644"},
     {"src": "hosts/systemd/odin-executive-briefing.service", "dest": "/etc/systemd/system/odin-executive-briefing.service", "mode": "0644"},
     {"src": "hosts/systemd/odin-executive-briefing.timer", "dest": "/etc/systemd/system/odin-executive-briefing.timer", "mode": "0644"},
     {"src": "hosts/systemd/odin-daily-briefing.service", "dest": "/etc/systemd/system/odin-daily-briefing.service", "mode": "0644"},
     {"src": "hosts/systemd/odin-daily-briefing.timer", "dest": "/etc/systemd/system/odin-daily-briefing.timer", "mode": "0644"},
     {"src": "hosts/systemd/odin-topic-watch.service", "dest": "/etc/systemd/system/odin-topic-watch.service", "mode": "0644"},
     {"src": "hosts/systemd/odin-topic-watch.timer", "dest": "/etc/systemd/system/odin-topic-watch.timer", "mode": "0644"},
+    {"src": "hosts/systemd/odin-backlog-triage.service", "dest": "/etc/systemd/system/odin-backlog-triage.service", "mode": "0644"},
+    {"src": "hosts/systemd/odin-backlog-triage.timer", "dest": "/etc/systemd/system/odin-backlog-triage.timer", "mode": "0644"},
+    {"src": "hosts/systemd/odin-inbox-synthesis.service", "dest": "/etc/systemd/system/odin-inbox-synthesis.service", "mode": "0644"},
+    {"src": "hosts/systemd/odin-inbox-synthesis.timer", "dest": "/etc/systemd/system/odin-inbox-synthesis.timer", "mode": "0644"},
     {"src": "hosts/systemd/qmd-update.service", "dest": "/etc/systemd/system/qmd-update.service", "mode": "0644"},
     {"src": "hosts/systemd/qmd-update.timer", "dest": "/etc/systemd/system/qmd-update.timer", "mode": "0644"}
   ],
   "central_clis": [
     {"src": "hosts/scripts/charon-restore.sh", "bin_name": "charon-restore"},
     {"src": "hosts/scripts/swarm-exec.sh", "bin_name": "swarm-exec"},
-    {"src": "hosts/scripts/mnemosyne.sh", "bin_name": "mnemosyne"},
     {"src": "hosts/scripts/mnemosyne-dreaming-run.sh", "bin_name": "mnemosyne-dreaming-run"},
     {"src": "hosts/scripts/odin-ops-run.sh", "bin_name": "odin-ops-run"},
+    {"src": "hosts/scripts/inbox_synthesis.py", "bin_name": "odin-inbox-synthesis"},
     {"src": "hosts/scripts/qmd.sh", "bin_name": "qmd"}
   ],
   "release_binaries": [
@@ -136,9 +140,6 @@
   ],
   "turnkey_symlinks": [
     {"target": "{vault_path}/Forge/odin/ops/scripts/morning_copilot_aggregator.py", "link_name": "morning-copilot"},
-    {"target": "{vault_path}/Forge/odin/mnemosyne/scripts/mnemosyne_consolidate_daemon.py", "link_name": "mnemosyne-dreaming"},
-    {"target": "{vault_path}/Forge/odin/mnemosyne/scripts/mnemosyne_associative.py", "link_name": "mnemosyne-associative"},
-    {"target": "{vault_path}/Forge/odin/mnemosyne/scripts/mnemosyne_temporal_hygiene.py", "link_name": "mnemosyne-hygiene-audit"},
     {"target": "{vault_path}/Forge/odin/ops/scripts/mimir_code_graph.py", "link_name": "mimir-code"},
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/forseti_visual_gatekeeper.py", "link_name": "forseti-visual-gatekeeper"},
     {"target": "{vault_path}/.agents/plugins/court-of-odin/skills/forge-pr-workflow/scripts/publish_pwa_visual_review.py", "link_name": "publish-pwa-visual-review"},
@@ -173,16 +174,19 @@
       "tailscaled.service",
       "tailscale-docker-mark.service",
       "agy-hub.service",
-      "mnemosyne-dreaming.timer",
       "odin-executive-briefing.timer",
       "odin-daily-briefing.timer",
       "odin-topic-watch.timer",
+      "odin-backlog-triage.timer",
+      "odin-inbox-synthesis.timer",
       "qmd-update.timer"
     ],
     "disable_now": [
       "agy-background-kanban.timer",
       "agy-background-kanban.path",
-      "agy-background-kanban.service"
+      "agy-background-kanban.service",
+      "mnemosyne-dreaming.timer",
+      "mnemosyne-dreaming.service"
     ]
   },
   "install_cleanup_timer": true,

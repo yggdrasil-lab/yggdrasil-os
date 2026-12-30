@@ -1,0 +1,11 @@
+[Unit]
+Description=Monthly Odin Ops Backlog Triage Timer
+Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
+
+[Timer]
+OnCalendar=*-*-01 09:00:00
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

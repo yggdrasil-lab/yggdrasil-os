@@ -1,9 +1,10 @@
 [Unit]
-Description=Nightly Mnemosyne Dreaming Consolidation Timer
+Description=Nightly Odin Inbox Synthesis Timer
 Documentation=https://github.com/yggdrasil-lab/yggdrasil-os
 
 [Timer]
-OnCalendar=*-*-* 03:30:00
+OnCalendar=*-*-* 22:30:00
+RandomizedDelaySec=5m
 Persistent=true
 
 [Install]

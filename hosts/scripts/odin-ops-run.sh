@@ -18,7 +18,7 @@ VAULT_PATH="${VAULT_PATH:-/opt/atlas/vault}"
 ODIN_ROOT="${ODIN_ROOT:-/opt/odin}"
 
 usage() {
-    echo "Usage: odin-ops-run <executive-briefing|daily-briefing|topic-watch> [extra-args...]" >&2
+    echo "Usage: odin-ops-run <executive-briefing|daily-briefing|topic-watch|backlog-triage> [extra-args...]" >&2
 }
 
 if [ "$#" -lt 1 ]; then
@@ -30,7 +30,7 @@ JOB="$1"
 shift
 
 case "${JOB}" in
-    executive-briefing|daily-briefing|topic-watch)
+    executive-briefing|daily-briefing|topic-watch|backlog-triage)
         ;;
     *)
         echo "Error: invalid job '${JOB}'." >&2
@@ -176,8 +176,8 @@ if [ -z "${CONTAINER}" ]; then
     exit 1
 fi
 
-if [ "${JOB}" = "topic-watch" ]; then
-    exec "${DOCKER_BIN}" exec "${CONTAINER}" python3 /app/ops/run_job.py topic-watch "$@"
+if [ "${JOB}" = "topic-watch" ] || [ "${JOB}" = "backlog-triage" ]; then
+    exec "${DOCKER_BIN}" exec "${CONTAINER}" python3 /app/ops/run_job.py "${JOB}" "$@"
 fi
 
 TELEMETRY_JSON="$(collect_telemetry "${JOB}")"

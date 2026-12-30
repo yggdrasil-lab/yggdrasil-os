@@ -193,7 +193,7 @@ class TestInboxSynthesis(unittest.TestCase):
         self.assertEqual(cwd, self.vault)
         self.assertIn("--no-server", cmd)
         self.assertIn("--mode", cmd)
-        self.assertIn("accept-edits", cmd)
+        self.assertEqual(cmd[cmd.index("--mode") + 1], "auto")
         self.assertIn("--add-dir", cmd)
         self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(self.vault))
         self.assertIn("--print-timeout", cmd)
@@ -356,6 +356,28 @@ class TestInboxSynthesis(unittest.TestCase):
                         today=date(2026, 12, 30),
                     )
                 self.assertTrue(raw_path.is_file())
+
+    def test_prompt_restricts_to_native_tools_and_no_shell(self) -> None:
+        prompt = MOD._build_agy_prompt("second-brain/00-inbox/raw/sample.md", "2026-12-30")
+        self.assertIn("Use only read_file, write_file, and qmd MCP tools", prompt)
+        self.assertIn("do not run shell commands or edit git state", prompt)
+
+    def test_missing_marker_surfaces_truncated_ascii_stderr(self) -> None:
+        raw_path = _write_raw_note(self.vault, "denied.md", status="unprocessed")
+        long_stderr = "Permission denied for tool Bash \u2014 " + ("x" * 350)
+        with self.assertRaises(MOD.SynthesisError) as ctx:
+            MOD.synthesize_inbox(
+                MOD.SynthesisConfig(vault=self.vault),
+                agy_runner=lambda _argv, _timeout, _cwd: MOD.CommandOutput(0, "", long_stderr),
+                today=date(2026, 12, 30),
+            )
+        msg = str(ctx.exception)
+        self.assertIn("did not contain SYNTHESIZED_PATH:", msg)
+        self.assertIn("stderr: Permission denied for tool Bash", msg)
+        self.assertTrue(msg.isascii())
+        self.assertTrue(msg.endswith("...)"))
+        self.assertLessEqual(len(msg.split("stderr: ", 1)[1].removesuffix(")")), 300)
+        self.assertTrue(raw_path.is_file())
 
     def test_inbox_synthesis_systemd_units_match_contract(self) -> None:
         service_text = (SYSTEMD_DIR / "odin-inbox-synthesis.service").read_text(encoding="utf-8")

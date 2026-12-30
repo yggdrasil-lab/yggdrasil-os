@@ -177,6 +177,7 @@ def _validate_agy_environment(which_fn: WhichFn) -> str:
 def _build_agy_prompt(raw_rel: str, today_iso: str) -> str:
     return (
         f"Synthesize the inbox note at {raw_rel} into one linked atomic Markdown note. "
+        "Use only read_file, write_file, and qmd MCP tools; do not run shell commands or edit git state (the caller validates hygiene and commits). "
         "Place evergreen knowledge under second-brain/04-references/concepts/<Title>.md "
         "or actionable projects under second-brain/02-efforts/backlog/<Effort>/<Effort>.md. "
         "Include YAML frontmatter with type, areas: [...], a 1-line description:, "
@@ -193,7 +194,7 @@ def _build_agy_command(agy_bin: str, prompt: str, config: SynthesisConfig) -> li
         agy_bin,
         "--no-server",
         "--mode",
-        "accept-edits",
+        "auto",
         "--add-dir",
         str(config.vault),
         "--print-timeout",
@@ -205,7 +206,14 @@ def _build_agy_command(agy_bin: str, prompt: str, config: SynthesisConfig) -> li
     return cmd
 
 
-def _extract_synthesized_path(stdout: str) -> str:
+def _format_stderr_snippet(stderr: str, limit: int = 300) -> str:
+    normalized = _ascii_safe(" ".join(stderr.split()))
+    if len(normalized) <= limit:
+        return normalized
+    return normalized[: limit - 3] + "..."
+
+
+def _extract_synthesized_path(stdout: str, stderr: str = "") -> str:
     matched: str | None = None
     for line in stdout.splitlines():
         stripped = line.strip()
@@ -214,6 +222,11 @@ def _extract_synthesized_path(stdout: str) -> str:
             if candidate:
                 matched = candidate
     if not matched:
+        err_snippet = _format_stderr_snippet(stderr)
+        if err_snippet:
+            raise SynthesisError(
+                f"agy output did not contain {SYNTH_MARKER} <path> (stderr: {err_snippet})"
+            )
         raise SynthesisError(f"agy output did not contain {SYNTH_MARKER} <path>")
     return matched
 
@@ -416,7 +429,7 @@ def _process_single_note(
     if output.returncode != 0:
         detail = _ascii_safe(output.stderr.strip() or output.stdout.strip())
         raise SynthesisError(f"agy failed for {raw_path.name}: {detail}")
-    reported_rel = _extract_synthesized_path(output.stdout)
+    reported_rel = _extract_synthesized_path(output.stdout, output.stderr)
     _, verified_rel = _validate_target_note(config.vault, reported_rel)
     wiki_link = _wiki_link_for(verified_rel)
     _move_raw_to_processed(

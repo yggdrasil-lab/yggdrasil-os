@@ -83,6 +83,11 @@ def _add_provision_subparsers(subparsers: argparse._SubParsersAction[argparse.Ar
         help="Provision a cluster node from its declarative manifest.",
     )
     provision_cmd.add_argument("host", choices=("gaia", "muspelheim"))
+    provision_cmd.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Log planned provisioning actions without modifying disk or fetching releases.",
+    )
     subparsers.add_parser(
         "install-cleanup-timer",
         help="Install Gaia storage cleanup script and systemd timers.",
@@ -153,7 +158,10 @@ def _dispatch_provision_command(
     repo_root: Path,
     parser: argparse.ArgumentParser,
 ) -> int:
-    ctx = ProvisionContext.from_env(repo_root=repo_root)
+    ctx = ProvisionContext.from_env(
+        repo_root=repo_root,
+        dry_run=bool(getattr(parsed, "dry_run", False)),
+    )
     runner = SubprocessCommandRunner()
     fetcher = LocalOrRemoteAssetFetcher(repo_root=ctx.repo_root, raw_base=ctx.raw_base)
     if command == "provision":

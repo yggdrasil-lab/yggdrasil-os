@@ -35,7 +35,7 @@ from yggdrasil_os.docker_port import (
     ReportedCommandError,
     SubprocessDockerPort,
 )
-from yggdrasil_os.manifest import HostManifest, ManifestError, load_manifest
+from yggdrasil_os.manifest import HostManifest, ManifestError, ReleaseBinarySpec, load_manifest
 from yggdrasil_os.ports import (
     AssetFetchError,
     AssetFetcher,
@@ -46,6 +46,7 @@ from yggdrasil_os.ports import (
     LocalOrRemoteAssetFetcher,
     SubprocessCommandRunner,
     SystemClock,
+    fetch_url_bytes,
 )
 from yggdrasil_os.provision import (
     DEFAULT_RAW_BASE,
@@ -119,6 +120,7 @@ __all__ = [
     "ManifestError",
     "NetlinkPort",
     "ProvisionContext",
+    "ReleaseBinarySpec",
     "ReportedCommandError",
     "RestartContext",
     "RestartResult",
@@ -140,6 +142,7 @@ __all__ = [
     "dump_diagnostics",
     "ensure_secret",
     "extract_built_images",
+    "fetch_url_bytes",
     "fix_docker_dns_boot",
     "install_cleanup_timer",
     "install_startup_service",

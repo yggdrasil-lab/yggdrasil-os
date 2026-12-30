@@ -99,7 +99,7 @@ class TestInboxSynthesis(unittest.TestCase):
         agy_calls: list[list[str]] = []
         git_calls: list[list[str]] = []
 
-        def fake_agy(argv, timeout):
+        def fake_agy(argv, timeout, cwd):
             agy_calls.append(list(argv))
             return MOD.CommandOutput(0, "", "")
 
@@ -142,18 +142,29 @@ class TestInboxSynthesis(unittest.TestCase):
                     which_fn=lambda _name: "/usr/local/bin/agy",
                 )
 
+    def test_default_agy_runner_passes_vault_cwd(self) -> None:
+        fake_proc = mock.Mock(returncode=0, stdout="ok", stderr="")
+        with mock.patch.object(MOD.subprocess, "run", return_value=fake_proc) as mock_run:
+            out = MOD._default_agy_runner(["agy", "-p", "hi"], 60, self.vault)
+        self.assertEqual(out.returncode, 0)
+        self.assertEqual(mock_run.call_args.kwargs["cwd"], self.vault)
+        self.assertEqual(mock_run.call_args.kwargs["timeout"], 90)
+
     def test_synthetic_capture_flow_creates_note_updates_vault_and_commits(self) -> None:
         raw_path = _write_raw_note(self.vault, "2026-12-30-sample.md", status="unprocessed")
-        agy_calls: list[list[str]] = []
+        unrelated = self.vault / "second-brain" / "04-references" / "concepts" / "Unrelated.md"
+        unrelated.write_text("wip edit\n", encoding="utf-8")
+        agy_calls: list[tuple[list[str], Path]] = []
         target_rel = "second-brain/04-references/concepts/Sample Atomic Note.md"
 
-        def fake_agy(argv, timeout):
-            agy_calls.append(list(argv))
+        def fake_agy(argv, timeout, cwd):
+            agy_calls.append((list(argv), cwd))
             target = self.vault / target_rel
             target.write_text(
                 "---\n"
                 "type: concept\n"
-                "areas: [90-infrastructure]\n"
+                "areas:\n"
+                "  - 90-infrastructure\n"
                 'description: "Synthetic note created during unit testing."\n'
                 "updated_date: 2026-12-30\n"
                 "publish: false\n"
@@ -178,10 +189,13 @@ class TestInboxSynthesis(unittest.TestCase):
         self.assertTrue(stdout.getvalue().isascii())
 
         self.assertEqual(len(agy_calls), 1)
-        cmd = agy_calls[0]
+        cmd, cwd = agy_calls[0]
+        self.assertEqual(cwd, self.vault)
         self.assertIn("--no-server", cmd)
         self.assertIn("--mode", cmd)
         self.assertIn("accept-edits", cmd)
+        self.assertIn("--add-dir", cmd)
+        self.assertEqual(cmd[cmd.index("--add-dir") + 1], str(self.vault))
         self.assertIn("--print-timeout", cmd)
         self.assertIn("120s", cmd)
         self.assertIn("--model", cmd)
@@ -218,6 +232,40 @@ class TestInboxSynthesis(unittest.TestCase):
             text=True,
             check=True,
         )
+        self.assertEqual(
+            git_status.stdout.strip(),
+            "?? second-brain/04-references/concepts/Unrelated.md",
+        )
+
+    def test_tracked_raw_note_deletion_is_committed(self) -> None:
+        raw_path = _write_raw_note(self.vault, "2026-12-30-tracked.md", status="unprocessed")
+        subprocess.run(["git", "-C", str(self.vault), "add", str(raw_path)], check=True)
+        subprocess.run(
+            ["git", "-C", str(self.vault), "commit", "-q", "-m", "track raw capture"],
+            check=True,
+        )
+        target_rel = "second-brain/04-references/concepts/Tracked Note.md"
+
+        def fake_agy(_argv, _timeout, _cwd):
+            (self.vault / target_rel).write_text(
+                "---\ntype: concept\nareas: [90-infrastructure]\ndescription: tracked test\n---\n\nBody.\n",
+                encoding="utf-8",
+            )
+            return MOD.CommandOutput(0, f"SYNTHESIZED_PATH: {target_rel}\n", "")
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = MOD.synthesize_inbox(
+                MOD.SynthesisConfig(vault=self.vault),
+                agy_runner=fake_agy,
+                today=date(2026, 12, 30),
+            )
+        self.assertTrue(result.committed)
+        git_status = subprocess.run(
+            ["git", "-C", str(self.vault), "status", "-s"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         self.assertEqual(git_status.stdout.strip(), "")
 
     def test_dry_run_skips_agy_writes_and_commits(self) -> None:
@@ -229,7 +277,7 @@ class TestInboxSynthesis(unittest.TestCase):
         with contextlib.redirect_stdout(stdout):
             result = MOD.synthesize_inbox(
                 MOD.SynthesisConfig(vault=self.vault, dry_run=True),
-                agy_runner=lambda argv, _timeout: agy_calls.append(list(argv)) or MOD.CommandOutput(0, "", ""),
+                agy_runner=lambda argv, _timeout, _cwd: agy_calls.append(list(argv)) or MOD.CommandOutput(0, "", ""),
                 git_runner=lambda argv, _vault: git_calls.append(list(argv)) or MOD.CommandOutput(0, "", ""),
                 today=date(2026, 12, 30),
             )
@@ -263,7 +311,7 @@ class TestInboxSynthesis(unittest.TestCase):
                 with self.assertRaisesRegex(MOD.SynthesisError, err_match):
                     MOD.synthesize_inbox(
                         MOD.SynthesisConfig(vault=self.vault),
-                        agy_runner=lambda _argv, _timeout, fn=runner_out: fn(),
+                        agy_runner=lambda _argv, _timeout, _cwd, fn=runner_out: fn(),
                         today=date(2026, 12, 30),
                     )
                 self.assertTrue(raw_path.is_file())
@@ -276,7 +324,7 @@ class TestInboxSynthesis(unittest.TestCase):
         with self.assertRaisesRegex(MOD.SynthesisError, "forbidden dash"):
             MOD.synthesize_inbox(
                 MOD.SynthesisConfig(vault=self.vault),
-                agy_runner=lambda _argv, _timeout: MOD.CommandOutput(
+                agy_runner=lambda _argv, _timeout, _cwd: MOD.CommandOutput(
                     0,
                     "SYNTHESIZED_PATH: second-brain/04-references/concepts/DashNote.md\n",
                     "",
@@ -285,6 +333,30 @@ class TestInboxSynthesis(unittest.TestCase):
             )
         self.assertTrue(raw_path.is_file())
 
+        for label, areas_block in (
+            ("empty_scalar", "areas:\n"),
+            ("empty_brackets", "areas: []\n"),
+            ("whitespace_brackets", "areas: [  ]\n"),
+            ("empty_list", "areas:\nupdated_date: 2026-12-30\n"),
+        ):
+            with self.subTest(case=label):
+                empty_area_note = self.vault / "second-brain" / "04-references" / "concepts" / "EmptyAreas.md"
+                empty_area_note.write_text(
+                    f"---\ntype: concept\n{areas_block}description: test\n---\n\nBody.\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(MOD.SynthesisError, "non-empty areas"):
+                    MOD.synthesize_inbox(
+                        MOD.SynthesisConfig(vault=self.vault),
+                        agy_runner=lambda _argv, _timeout, _cwd: MOD.CommandOutput(
+                            0,
+                            "SYNTHESIZED_PATH: second-brain/04-references/concepts/EmptyAreas.md\n",
+                            "",
+                        ),
+                        today=date(2026, 12, 30),
+                    )
+                self.assertTrue(raw_path.is_file())
+
     def test_inbox_synthesis_systemd_units_match_contract(self) -> None:
         service_text = (SYSTEMD_DIR / "odin-inbox-synthesis.service").read_text(encoding="utf-8")
         timer_text = (SYSTEMD_DIR / "odin-inbox-synthesis.timer").read_text(encoding="utf-8")
@@ -292,7 +364,9 @@ class TestInboxSynthesis(unittest.TestCase):
             "Type=oneshot",
             "User=raymund",
             "Group=raymund",
+            "WorkingDirectory=/opt/atlas/vault",
             "Environment=HOME=/home/raymund",
+            "Environment=PATH=/home/raymund/.local/bin:/usr/local/bin:/usr/bin:/bin",
             "Environment=ANTIGRAVITY_CONFIG_DIR=/home/raymund/.gemini/antigravity-cli",
             "ExecStart=/usr/local/bin/odin-inbox-synthesis",
             "TimeoutStartSec=600",

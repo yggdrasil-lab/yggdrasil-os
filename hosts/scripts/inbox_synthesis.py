@@ -21,13 +21,6 @@ ALLOWED_TARGET_ROOTS = (
     PurePosixPath("second-brain/04-references"),
     PurePosixPath("second-brain/02-efforts"),
 )
-SCOPED_GIT_PATHS = (
-    "second-brain/00-inbox",
-    "second-brain/04-references",
-    "second-brain/02-efforts",
-    "second-brain/log.md",
-    "second-brain/index.md",
-)
 SYNTH_MARKER = "SYNTHESIZED_PATH:"
 DEFAULT_VAULT_PATH = Path("/opt/atlas/vault")
 DEFAULT_AGY_CONFIG_DIR = Path("/home/raymund/.gemini/antigravity-cli")
@@ -69,7 +62,7 @@ class SynthesisResult:
     committed: bool
 
 
-AgyRunner = Callable[[Sequence[str], int], CommandOutput]
+AgyRunner = Callable[[Sequence[str], int, Path], CommandOutput]
 GitRunner = Callable[[Sequence[str], Path], CommandOutput]
 WhichFn = Callable[[str], str | None]
 
@@ -101,9 +94,32 @@ def _frontmatter_value(fm_lines: Sequence[str], key: str) -> str | None:
     return None
 
 
-def _has_frontmatter_key(fm_lines: Sequence[str], key: str) -> bool:
-    prefix = f"{key}:"
-    return any(line == line.lstrip() and line.startswith(prefix) for line in fm_lines)
+def _has_nonempty_areas(fm_lines: Sequence[str]) -> bool:
+    for idx, line in enumerate(fm_lines):
+        if line != line.lstrip() or not line.startswith("areas:"):
+            continue
+        raw_val = line[len("areas:") :].strip()
+        if raw_val.startswith("[") and raw_val.endswith("]"):
+            inner = raw_val[1:-1].strip().strip("'\"")
+            return bool(inner)
+        if raw_val and raw_val.lower() not in ("null", "~", '""', "''"):
+            return True
+        return _has_yaml_list_item(fm_lines[idx + 1 :])
+    return False
+
+
+def _has_yaml_list_item(lines: Sequence[str]) -> bool:
+    for line in lines:
+        if not line.strip():
+            continue
+        if line == line.lstrip():
+            return False
+        stripped = line.strip()
+        if stripped.startswith("-"):
+            item = stripped[1:].strip().strip("'\"")
+            if item:
+                return True
+    return False
 
 
 def _set_frontmatter_key(fm_lines: Sequence[str], key: str, value: str) -> list[str]:
@@ -178,6 +194,8 @@ def _build_agy_command(agy_bin: str, prompt: str, config: SynthesisConfig) -> li
         "--no-server",
         "--mode",
         "accept-edits",
+        "--add-dir",
+        str(config.vault),
         "--print-timeout",
         f"{config.timeout}s",
     ]
@@ -233,8 +251,10 @@ def _validate_target_note(vault: Path, raw_rel_target: str) -> tuple[Path, str]:
     fm_lines, _ = _split_frontmatter(content)
     if fm_lines is None:
         raise SynthesisError(f"Synthesized note missing YAML frontmatter: {rel_posix.as_posix()}")
-    if not _has_frontmatter_key(fm_lines, "areas"):
-        raise SynthesisError(f"Synthesized note missing areas frontmatter: {rel_posix.as_posix()}")
+    if not _has_nonempty_areas(fm_lines):
+        raise SynthesisError(
+            f"Synthesized note missing non-empty areas frontmatter: {rel_posix.as_posix()}"
+        )
     description = _frontmatter_value(fm_lines, "description")
     if not description:
         raise SynthesisError(
@@ -296,10 +316,11 @@ def _append_log_entry(log_path: Path, today_iso: str, entries: Sequence[Synthesi
     log_path.write_text(_render_note(updated_fm, new_body), encoding="utf-8")
 
 
-def _default_agy_runner(argv: Sequence[str], timeout: int) -> CommandOutput:
+def _default_agy_runner(argv: Sequence[str], timeout: int, cwd: Path) -> CommandOutput:
     try:
         proc = subprocess.run(
             list(argv),
+            cwd=cwd,
             capture_output=True,
             text=True,
             timeout=timeout + 30,
@@ -323,22 +344,58 @@ def _default_git_runner(argv: Sequence[str], vault: Path) -> CommandOutput:
     return CommandOutput(proc.returncode, proc.stdout, proc.stderr)
 
 
-def _commit_scoped_changes(vault: Path, today_iso: str, count: int, git_runner: GitRunner) -> None:
-    existing = [rel for rel in SCOPED_GIT_PATHS if (vault / rel).exists()]
-    if not existing:
+def _collect_touched_git_paths(entries: Sequence[SynthesizedEntry]) -> list[str]:
+    paths: list[str] = []
+    for entry in entries:
+        candidates = (
+            (RAW_REL_DIR / entry.raw_name).as_posix(),
+            (PROCESSED_REL_DIR / entry.raw_name).as_posix(),
+            entry.target_rel,
+        )
+        for rel in candidates:
+            if rel not in paths:
+                paths.append(rel)
+    for rel in (LOG_REL_PATH.as_posix(), INDEX_REL_PATH.as_posix()):
+        if rel not in paths:
+            paths.append(rel)
+    return paths
+
+
+def _filter_stageable_paths(
+    vault: Path,
+    candidates: Sequence[str],
+    git_runner: GitRunner,
+) -> list[str]:
+    tracked_res = git_runner(["ls-files", "--", *candidates], vault)
+    if tracked_res.returncode != 0:
+        detail = _ascii_safe(tracked_res.stderr.strip() or tracked_res.stdout.strip())
+        raise SynthesisError(f"git ls-files failed: {detail}")
+    tracked = {line.strip() for line in tracked_res.stdout.splitlines() if line.strip()}
+    return [rel for rel in candidates if (vault / rel).exists() or rel in tracked]
+
+
+def _commit_scoped_changes(
+    vault: Path,
+    today_iso: str,
+    entries: Sequence[SynthesizedEntry],
+    git_runner: GitRunner,
+) -> None:
+    touched = _collect_touched_git_paths(entries)
+    stageable = _filter_stageable_paths(vault, touched, git_runner)
+    if not stageable:
         raise SynthesisError("No scoped vault paths exist to commit")
-    add_res = git_runner(["add", "-A", "--", *existing], vault)
+    add_res = git_runner(["add", "-A", "--", *stageable], vault)
     if add_res.returncode != 0:
         detail = _ascii_safe(add_res.stderr.strip() or add_res.stdout.strip())
         raise SynthesisError(f"git add failed: {detail}")
-    diff_res = git_runner(["diff", "--cached", "--name-only", "--", *existing], vault)
+    diff_res = git_runner(["diff", "--cached", "--name-only", "--", *stageable], vault)
     if diff_res.returncode != 0:
         detail = _ascii_safe(diff_res.stderr.strip() or diff_res.stdout.strip())
         raise SynthesisError(f"git diff --cached failed: {detail}")
     staged = [line.strip() for line in diff_res.stdout.splitlines() if line.strip()]
     if not staged:
         raise SynthesisError("No scoped vault changes staged to commit")
-    message = f"chore(vault): synthesize {count} inbox note(s) ({today_iso})"
+    message = f"chore(vault): synthesize {len(entries)} inbox note(s) ({today_iso})"
     commit_res = git_runner(["commit", "-m", message, "--", *staged], vault)
     if commit_res.returncode != 0:
         detail = _ascii_safe(commit_res.stderr.strip() or commit_res.stdout.strip())
@@ -355,7 +412,7 @@ def _process_single_note(
     raw_rel = raw_path.relative_to(config.vault).as_posix()
     prompt = _build_agy_prompt(raw_rel, today_iso)
     cmd = _build_agy_command(agy_bin, prompt, config)
-    output = agy_runner(cmd, config.timeout)
+    output = agy_runner(cmd, config.timeout, config.vault)
     if output.returncode != 0:
         detail = _ascii_safe(output.stderr.strip() or output.stdout.strip())
         raise SynthesisError(f"agy failed for {raw_path.name}: {detail}")
@@ -406,7 +463,7 @@ def synthesize_inbox(
     ]
     _append_log_entry(config.vault / LOG_REL_PATH, today_iso, entries)
     _update_index_date(config.vault / INDEX_REL_PATH, today_iso)
-    _commit_scoped_changes(config.vault, today_iso, len(entries), run_git)
+    _commit_scoped_changes(config.vault, today_iso, entries, run_git)
     print(f"[inbox-synthesis] Synthesized and committed {len(entries)} note(s).")
     return SynthesisResult(
         processed=tuple(entries),

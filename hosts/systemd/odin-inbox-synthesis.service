@@ -8,7 +8,9 @@ Wants=network-online.target
 Type=oneshot
 User=raymund
 Group=raymund
+WorkingDirectory=/opt/atlas/vault
 Environment=HOME=/home/raymund
+Environment=PATH=/home/raymund/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=ANTIGRAVITY_CONFIG_DIR=/home/raymund/.gemini/antigravity-cli
 ExecStart=/usr/local/bin/odin-inbox-synthesis
 TimeoutStartSec=600

@@ -11,8 +11,10 @@
     "/etc/systemd/system/mnemosyne-dreaming.service",
     "/etc/systemd/system/mnemosyne-dreaming.timer",
     "/usr/local/bin/mnemosyne",
+    "/usr/local/bin/mnemosyne-dreaming-run",
     "{user_local_bin}/mnemosyne",
     "{user_local_bin}/mnemosyne-dreaming",
+    "{user_local_bin}/mnemosyne-dreaming-run",
     "{user_local_bin}/mnemosyne-associative",
     "{user_local_bin}/mnemosyne-hygiene-audit"
   ],
@@ -121,7 +123,6 @@
   "central_clis": [
     {"src": "hosts/scripts/charon-restore.sh", "bin_name": "charon-restore"},
     {"src": "hosts/scripts/swarm-exec.sh", "bin_name": "swarm-exec"},
-    {"src": "hosts/scripts/mnemosyne-dreaming-run.sh", "bin_name": "mnemosyne-dreaming-run"},
     {"src": "hosts/scripts/odin-ops-run.sh", "bin_name": "odin-ops-run"},
     {"src": "hosts/scripts/inbox_synthesis.py", "bin_name": "odin-inbox-synthesis"},
     {"src": "hosts/scripts/qmd.sh", "bin_name": "qmd"}

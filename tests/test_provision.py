@@ -239,8 +239,10 @@ class TestHostProvisioning(unittest.TestCase):
             self.root_dir / "etc" / "systemd" / "system" / "mnemosyne-dreaming.service",
             self.root_dir / "etc" / "systemd" / "system" / "mnemosyne-dreaming.timer",
             ctx.effective_central_bin_dir / "mnemosyne",
+            ctx.effective_central_bin_dir / "mnemosyne-dreaming-run",
             ctx.effective_user_local_bin / "mnemosyne",
             ctx.effective_user_local_bin / "mnemosyne-dreaming",
+            ctx.effective_user_local_bin / "mnemosyne-dreaming-run",
             ctx.effective_user_local_bin / "mnemosyne-associative",
             ctx.effective_user_local_bin / "mnemosyne-hygiene-audit",
         ]
@@ -310,13 +312,16 @@ class TestHostProvisioning(unittest.TestCase):
         self.assertFalse(any("agy-background-kanban" in a.dest for a in gaia_manifest.assets))
         self.assertFalse(any("agy-background-kanban" in u for u in gaia_manifest.systemd.enable_now))
         self.assertFalse(any(c.bin_name == "mnemosyne" for c in gaia_manifest.central_clis))
+        self.assertFalse(any(c.bin_name == "mnemosyne-dreaming-run" for c in gaia_manifest.central_clis))
         self.assertFalse(any("mnemosyne-dreaming" in a.dest for a in gaia_manifest.assets))
         self.assertFalse(any("mnemosyne-dreaming" in u for u in gaia_manifest.systemd.enable_now))
         self.assertIn("/etc/systemd/system/mnemosyne-dreaming.service", gaia_manifest.remove_paths)
         self.assertIn("/etc/systemd/system/mnemosyne-dreaming.timer", gaia_manifest.remove_paths)
         self.assertIn("/usr/local/bin/mnemosyne", gaia_manifest.remove_paths)
+        self.assertIn("/usr/local/bin/mnemosyne-dreaming-run", gaia_manifest.remove_paths)
         self.assertIn("{user_local_bin}/mnemosyne", gaia_manifest.remove_paths)
         self.assertIn("{user_local_bin}/mnemosyne-dreaming", gaia_manifest.remove_paths)
+        self.assertIn("{user_local_bin}/mnemosyne-dreaming-run", gaia_manifest.remove_paths)
         self.assertIn("{user_local_bin}/mnemosyne-associative", gaia_manifest.remove_paths)
         self.assertIn("{user_local_bin}/mnemosyne-hygiene-audit", gaia_manifest.remove_paths)
         self.assertEqual(gaia_manifest.path_modes, ())
@@ -332,6 +337,7 @@ class TestHostProvisioning(unittest.TestCase):
             ),
         )
         self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "mnemosyne.sh").exists())
+        self.assertFalse((REPO_ROOT / "hosts" / "scripts" / "mnemosyne-dreaming-run.sh").exists())
         self.assertFalse((REPO_ROOT / "hosts" / "systemd" / "mnemosyne-dreaming.service").exists())
         self.assertFalse((REPO_ROOT / "hosts" / "systemd" / "mnemosyne-dreaming.timer").exists())
         self.assertFalse((REPO_ROOT / "tests" / "test_mnemosyne_wrapper.py").exists())
@@ -384,7 +390,7 @@ class TestHostProvisioning(unittest.TestCase):
             self.assertTrue(installed.is_file(), f"Missing {script_name}")
             self.assertEqual(stat.S_IMODE(installed.stat().st_mode), 0o755)
 
-        for cli_name in ("charon-restore", "swarm-exec", "mnemosyne-dreaming-run", "odin-ops-run", "odin-inbox-synthesis", "qmd"):
+        for cli_name in ("charon-restore", "swarm-exec", "odin-ops-run", "odin-inbox-synthesis", "qmd"):
             central = ctx.effective_central_bin_dir / cli_name
             link = ctx.effective_user_local_bin / cli_name
             self.assertTrue(central.is_file())
